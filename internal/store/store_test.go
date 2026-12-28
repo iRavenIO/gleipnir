@@ -136,7 +136,7 @@ func TestAskStop_OfAQueuedRun_EndsIt(t *testing.T) {
 	require.Equal(t, "Because.", *got.Cause)
 	require.NotNil(t, got.EndedAt)
 	require.Equal(t, []int64{1, 2}, positions(t, s, r.ID))
-	none, err := s.InQueue(t.Context(), "test", 10)
+	none, err := s.InQueue(t.Context(), "test", true, 10)
 	require.NoError(t, err)
 	require.Empty(t, none)
 }

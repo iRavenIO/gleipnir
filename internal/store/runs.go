@@ -9,7 +9,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
-const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, state, cause, created_at, ended_at FROM gleipnir_runs"
+const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at FROM gleipnir_runs"
 
 const ended = "('completed', 'failed', 'interrupted')"
 
@@ -21,13 +21,14 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 	out := []domain.Run{}
 	for rows.Next() {
 		var r domain.Run
-		var command, limits, state string
-		if err := rows.Scan(&r.ID, &r.Owner, &r.Kind, &r.Level, &r.Image, &command, &limits, &r.Place, &state, &r.Cause,
+		var command, limits, inputs, outputs, state string
+		if err := rows.Scan(&r.ID, &r.Owner, &r.Kind, &r.Level, &r.Image, &command, &limits, &r.Place, &inputs, &outputs, &state, &r.Cause,
 			&r.CreatedAt, &r.EndedAt); err != nil {
 			return nil, err
 		}
 		r.State = domain.State(state)
-		if err := errors.Join(json.Unmarshal([]byte(command), &r.Command), json.Unmarshal([]byte(limits), &r.Limits)); err != nil {
+		if err := errors.Join(json.Unmarshal([]byte(command), &r.Command), json.Unmarshal([]byte(limits), &r.Limits),
+			json.Unmarshal([]byte(inputs), &r.Inputs), json.Unmarshal([]byte(outputs), &r.Outputs)); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -37,20 +38,23 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 
 // Create puts a run into the queue. The same key with the same hash gives the run that is there.
 func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (domain.Run, error) {
-	command, err := json.Marshal(r.Command)
-	if err != nil {
-		return domain.Run{}, err
+	if r.Outputs == nil {
+		r.Outputs = []string{}
 	}
-	limits, err := json.Marshal(r.Limits)
-	if err != nil {
-		return domain.Run{}, err
+	var texts [4]string
+	for i, v := range []any{r.Command, r.Limits, r.Inputs, r.Outputs} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		texts[i] = string(b)
 	}
 	now := s.now()
 	if _, err := s.DB.Exec(ctx,
-		rq.Stmt{SQL: "INSERT INTO gleipnir_runs (id, owner, kind, level, image, command, limits, place, state, idempotency_key, request_hash," +
-			" tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-			Args: []any{r.ID, r.Owner, r.Kind, r.Level, r.Image, string(command), string(limits), r.Place, string(domain.Queued), key, hash,
-				s.Tenant, now, now}},
+		rq.Stmt{SQL: "INSERT INTO gleipnir_runs (id, owner, kind, level, image, command, limits, inputs, outputs, place, state, idempotency_key, request_hash," +
+			" tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+			Args: []any{r.ID, r.Owner, r.Kind, r.Level, r.Image, texts[0], texts[1], texts[2], texts[3], r.Place, string(domain.Queued),
+				key, hash, s.Tenant, now, now}},
 		rq.Stmt{SQL: "INSERT INTO gleipnir_events (run_id, position, happened_at, type, state)" +
 			" SELECT ?, 1, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE id = ?) ON CONFLICT DO NOTHING",
 			Args: []any{r.ID, now, domain.EventState, string(domain.Queued), r.ID}},

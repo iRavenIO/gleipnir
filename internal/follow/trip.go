@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/place"
+	"github.com/iRavenIO/gleipnir/internal/result"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/logx"
 )
@@ -23,6 +25,12 @@ type trip struct {
 	run      domain.Run
 	state    domain.State
 	position int64
+	// cancel ends the run for a reason. here ends with leave, when this copy must let go of all its runs.
+	cancel context.CancelCauseFunc
+	here   context.Context
+	leave  context.CancelFunc
+	// slot says that the run has one of the slots of the copy; the lock of f guards it.
+	slot bool
 }
 
 // follow takes a run out of the queue and drives it to its end.
@@ -35,6 +43,13 @@ func (f *Follower) follow(ctx context.Context, t *trip) {
 		return
 	}
 	t.state, t.position = domain.Preparing, 2
+	if t.run.Inputs.Workspace != nil {
+		// Nobody needs the archive after the run. What is left here goes with the other files of the run.
+		defer func() { _ = files.RemoveAll(t.here, f.Files, files.Input(t.run.ID, domain.Workspace)) }()
+		if !t.await(ctx) {
+			return
+		}
+	}
 	if t.move(ctx, domain.Starting, "") != nil {
 		return
 	}
@@ -43,11 +58,20 @@ func (f *Follower) follow(ctx context.Context, t *trip) {
 		return
 	}
 	out := &output{now: func() int64 { return f.Store.Clock.Now().UnixMilli() }}
-	work, err := f.Place.Start(ctx, place.Job{Run: t.run.ID, Command: t.run.Command, Output: out.write})
+	job := place.Job{Run: t.run.ID, Command: t.run.Command, Output: out.write}
+	if t.run.Inputs.Workspace != nil {
+		job.Workspace = t.workspace
+	}
+	work, err := f.Place.Start(ctx, job)
+	if why := context.Cause(ctx); err != nil && why != nil {
+		_ = t.finish(ctx, domain.Interrupted, t.sentence(why))
+		return
+	}
 	if err != nil {
 		_ = t.finish(ctx, domain.Failed, "The command could not be started: "+err.Error()+".")
 		return
 	}
+	defer work.Close()
 	t.watch(ctx, work, out)
 }
 
@@ -72,12 +96,14 @@ func (t *trip) watch(ctx context.Context, work place.Work, out *output) {
 	for ended := false; !ended; {
 		select {
 		case <-tick.C:
-			waiting = append(waiting, t.number(out.take())...)
+			waiting = append(waiting, t.number(out.take(false))...)
 			if len(waiting) == 0 {
 				continue
 			}
 			first := oneWrite(waiting)
-			err := t.f.Store.Append(context.WithoutCancel(ctx), t.run.ID, t.f.ID, first)
+			writing, stop := context.WithTimeout(t.here, t.f.Lost)
+			err := t.append(writing, first)
+			stop()
 			if err == nil {
 				waiting = waiting[len(first):]
 			}
@@ -90,21 +116,46 @@ func (t *trip) watch(ctx context.Context, work place.Work, out *output) {
 	}
 	limit.Stop()
 	why := context.Cause(ctx)
-	waiting = append(append(waiting, t.number(out.take())...), t.number(out.gap())...)
-	for len(waiting) > 0 {
+	waiting = append(append(waiting, t.number(out.take(true))...), t.number(out.gap())...)
+	for until := time.Now().Add(t.f.OutputIn); len(waiting) > 0; {
 		part := oneWrite(waiting)
-		if t.write(ctx, func(ctx context.Context) error { return t.f.Store.Append(ctx, t.run.ID, t.f.ID, part) }) != nil {
+		err := t.write(ctx, func(ctx context.Context) error { return t.append(ctx, part) })
+		if errors.Is(err, errFiles) {
+			select {
+			case <-time.After(tryAgain):
+			case <-t.here.Done():
+			}
+			if t.here.Err() != nil || time.Now().After(until) {
+				// The end of the run is worth more than the rest of its output.
+				leaveOut(waiting)
+			}
+			continue
+		}
+		if err != nil {
 			return
 		}
 		waiting = waiting[len(part):]
 	}
+	if t.move(ctx, domain.Ending, "") != nil {
+		return
+	}
+	lost := ""
+	switch err := t.collect(work, why); {
+	case err == nil:
+	case errors.Is(err, result.ErrTooLarge):
+		lost = " Its changes are larger than the limit and were not kept."
+	case errors.Is(err, errOutputs):
+		lost = " Its named outputs are larger than the limit together and were not all kept."
+	default:
+		lost = " Its result could not be kept."
+	}
 	switch {
 	case why != nil:
-		_ = t.finish(ctx, domain.Interrupted, t.sentence(why))
+		_ = t.finish(ctx, domain.Interrupted, t.sentence(why)+lost)
 	case exit.Signal != "":
-		_ = t.finish(ctx, domain.Failed, "The command was ended by a signal: "+exit.Signal+".")
-	case exit.Status != 0:
-		_ = t.finish(ctx, domain.Failed, fmt.Sprintf("The command ended with the status %d.", exit.Status))
+		_ = t.finish(ctx, domain.Failed, "The command was ended by a signal: "+exit.Signal+"."+lost)
+	case exit.Status != 0 || lost != "":
+		_ = t.finish(ctx, domain.Failed, fmt.Sprintf("The command ended with the status %d.", exit.Status)+lost)
 	default:
 		_ = t.finish(ctx, domain.Completed, "The command ended with the status 0.")
 	}
@@ -178,14 +229,14 @@ func (t *trip) move(ctx context.Context, to domain.State, cause string) error {
 	return err
 }
 
-// write tries until the store has it, until another follower has the run, or until another one is about to take it. It
+// write tries until the store has it, until the object store refuses, until another follower has the run, or until another one is about to take it. It
 // goes on when ctx has ended: the end of a run is written after it.
 func (t *trip) write(ctx context.Context, do func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.f.Lost)
 	defer cancel()
 	for {
 		err := do(ctx)
-		if err == nil || errors.Is(err, store.ErrMoved) || errors.Is(err, store.ErrTaken) {
+		if err == nil || errors.Is(err, store.ErrMoved) || errors.Is(err, store.ErrTaken) || errors.Is(err, errFiles) {
 			return err
 		}
 		select {

@@ -72,7 +72,7 @@ paths:
   /gleipnir/v1/runs/{id}/events:
     get:
       summary: What happened in a run, in order (gleipnir.run.read)
-      description: Ask again with the last position until a state event says completed, failed or interrupted. Nothing follows that event.
+      description: Ask again with the last position until a state event says completed, failed or interrupted. Nothing follows that event. A page can hold fewer events than the limit although more are there, because it holds about 8 MiB at most.
       parameters:
         - { $ref: "#/components/parameters/Id" }
         - { name: after, in: query, required: false, description: the position of the last event that is known, schema: { type: integer, minimum: 0, default: 0 } }
@@ -88,6 +88,62 @@ paths:
                 additionalProperties: false
                 properties:
                   events: { type: array, items: { $ref: "#/components/schemas/Event" } }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/runs/{id}/inputs/{input}:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: input, in: path, required: true, schema: { type: string, enum: [workspace] } }
+    get:
+      summary: How much of an input is there (gleipnir.run.read)
+      description: A client that lost its connection asks here where to go on.
+      responses:
+        "200":
+          description: what is there
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InputStatus" }
+        "default": { $ref: "#/components/responses/Error" }
+    put:
+      summary: Send an input that the create declared, whole or in parts (gleipnir.run.create)
+      description: "A part begins where the last one ended; another position is refused with 409 wrong_position, which says how many bytes are there. The same part again changes nothing. The workspace is a tar archive that is not compressed. It is unpacked when the run starts, and a run whose archive breaks a rule fails; the cause names the rule: path_outside, path_absolute, path_form, path_twice, link_outside, hard_link, device, too_large (2 GiB of files), too_many or unreadable. A run fails when no part came for 5 minutes, or when the input is not whole after an hour."
+      parameters:
+        - { name: position, in: query, required: true, description: how many bytes come before this part, schema: { type: integer, minimum: 0 } }
+        - { name: Content-Length, in: header, required: true, schema: { type: integer, minimum: 1, maximum: 16777216 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: {}
+      responses:
+        "200":
+          description: what is there now
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InputStatus" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/runs/{id}/result:
+    get:
+      summary: What came out of a run that has ended (gleipnir.run.read)
+      description: Before the end it answers 409 run_not_ended, and 30 days after it 410 result_removed. Output beyond the first MiB is removed then too, and a gap stands in its place.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: the end and the parts that can be fetched
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/runs/{id}/result/{path}:
+    get:
+      summary: The bytes of the patch or of a named output (gleipnir.run.read)
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: path, in: path, required: true, description: "patch, or the name of an output, slashes included", schema: { type: string } }
+      responses:
+        "200":
+          description: the bytes
+          content:
+            application/octet-stream: {}
         "default": { $ref: "#/components/responses/Error" }
 components:
   parameters:
@@ -121,6 +177,61 @@ components:
         command: { $ref: "#/components/schemas/Command" }
         limits: { $ref: "#/components/schemas/Limits" }
         place: { type: string, description: the id of a place; without it the first one }
+        inputs: { $ref: "#/components/schemas/Inputs" }
+        outputs: { $ref: "#/components/schemas/Outputs" }
+    Inputs:
+      type: object
+      description: what the run waits for before it starts
+      additionalProperties: false
+      properties:
+        workspace:
+          type: object
+          description: the folder that the command works in; without it the folder is empty
+          required: [bytes, sha256]
+          additionalProperties: false
+          properties:
+            bytes: { type: integer, minimum: 1, maximum: 3221225472 }
+            sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+    Outputs:
+      type: array
+      description: files in the folder that are given back whole, beside the patch. None is called patch. Together they have at most 2 GiB; a run with more fails, and its patch is kept.
+      maxItems: 100
+      items: { type: string }
+    InputStatus:
+      type: object
+      required: [bytes, declared_bytes]
+      additionalProperties: false
+      properties:
+        bytes: { type: integer, minimum: 0, description: how many bytes are there; the next part begins here }
+        declared_bytes: { type: integer, minimum: 1 }
+    Result:
+      type: object
+      required: [end, cause, patch, outputs]
+      additionalProperties: false
+      properties:
+        end: { type: string, enum: [completed, failed, interrupted] }
+        cause: { type: [string, "null"] }
+        patch:
+          description: "what differs between the folder at the start and at the end, in the format of git diff --binary; what is named .git is left out. A run whose changed files have more than 2 GiB fails without a result. null when nothing was kept, because the command never ran, the runner was lost, or the cause says that the result was not kept."
+          anyOf:
+            - { type: "null" }
+            - type: object
+              required: [bytes, sha384]
+              additionalProperties: false
+              properties:
+                bytes: { type: integer, minimum: 0 }
+                sha384: { type: string, pattern: "^[0-9a-f]{96}$" }
+        outputs:
+          type: array
+          description: the named outputs that are there; one that the command did not make, or that is no file, is not listed
+          items:
+            type: object
+            required: [name, bytes, sha384]
+            additionalProperties: false
+            properties:
+              name: { type: string }
+              bytes: { type: integer, minimum: 0 }
+              sha384: { type: string, pattern: "^[0-9a-f]{96}$" }
     Command:
       type: array
       description: the program and its arguments, at most 128 KiB in all
@@ -137,7 +248,7 @@ components:
       enum: [queued, preparing, waiting, starting, running, ending, completed, failed, interrupted]
     Run:
       type: object
-      required: [id, owner, kind, level, image, command, limits, place, state, cause, created_at, ended_at]
+      required: [id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at]
       additionalProperties: false
       properties:
         id: { type: string, pattern: "^run_" }
@@ -148,13 +259,15 @@ components:
         command: { $ref: "#/components/schemas/Command" }
         limits: { $ref: "#/components/schemas/Limits" }
         place: { type: string, pattern: "^plc_" }
+        inputs: { $ref: "#/components/schemas/Inputs" }
+        outputs: { $ref: "#/components/schemas/Outputs" }
         state: { $ref: "#/components/schemas/State" }
         cause: { type: [string, "null"], description: one sentence that says why the run ended }
         created_at: { type: string, format: date-time }
         ended_at: { type: [string, "null"], format: date-time }
     Event:
       type: object
-      description: "state: the run went to a state. output: a piece of the output. gap: output that was left out, because a run keeps 1 MiB in at most 20,000 pieces."
+      description: "state: the run went to a state. output: a piece of the output. gap: output that was left out, because a run keeps 64 MiB, or because it was removed after 30 days. Output behind the first MiB, or behind 20,000 pieces, comes in blocks up to 5 seconds late; the order between the two streams is kept from block to block only."
       required: [position, at, type]
       additionalProperties: false
       properties:

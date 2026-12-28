@@ -14,6 +14,7 @@ import (
 
 	"github.com/iRavenIO/gleipnir/internal/apitest"
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/filestest"
 	"github.com/iRavenIO/gleipnir/internal/rqtest"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/authz"
@@ -33,6 +34,7 @@ const (
 type bench struct {
 	t      *testing.T
 	store  *store.Store
+	files  *filestest.Store
 	server *rqtest.Server
 	issuer *testkit.Issuer
 	clock  *testkit.FakeClock
@@ -46,11 +48,11 @@ func open(t *testing.T) *bench {
 	db, server := rqtest.Open(t)
 	clk := testkit.Clock(time.Now())
 	c := testkit.Cache(clk)
-	b := &bench{t: t, server: server, clock: clk, issuer: testkit.NewIssuer(t, c, clk)}
+	b := &bench{t: t, files: &filestest.Store{}, server: server, clock: clk, issuer: testkit.NewIssuer(t, c, clk)}
 	b.store = &store.Store{DB: db, Tenant: b.issuer.Tenant, Clock: clk}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "gleipnir", Cache: c, Clock: clk}, BaseURL: b.issuer.Base,
 		InstallState: func(context.Context) (string, error) { return install.Installed, nil }, Verifier: b.issuer.Verifier()})
-	(&Handlers{Store: b.store}).Routes(rt)
+	(&Handlers{Store: b.store, Files: b.files}).Routes(rt)
 	web := httptest.NewServer(rt.Public())
 	t.Cleanup(web.Close)
 	b.url = web.URL

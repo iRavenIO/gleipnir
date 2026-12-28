@@ -1,14 +1,17 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
@@ -64,7 +67,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 			in.Level = at.DefaultLevel
 		}
 		made, err := h.Store.Create(r.Context(), domain.Run{ID: ids.New("run"), Owner: owner, Kind: in.Kind, Level: in.Level, Image: in.Image,
-			Command: in.Command, Limits: in.Limits, Place: at.ID}, key, hash)
+			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID}, key, hash)
 		if err != nil {
 			return fault(err)
 		}
@@ -157,6 +160,23 @@ func (h *Handlers) stop(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, http.StatusOK, show(*found))
 }
 
+// pageBytes is about how much output from the object store one page of events holds.
+const pageBytes = 8 << 20
+
+// output reads the bytes of an event from the object store.
+func (h *Handlers) output(ctx context.Context, run string, e domain.Event) ([]byte, error) {
+	r, err := h.Files.Get(ctx, files.Output(run, e.Position))
+	if err != nil {
+		return nil, away(err)
+	}
+	defer func() { _ = r.Close() }()
+	b := make([]byte, e.Bytes)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return nil, away(err)
+	}
+	return b, nil
+}
+
 func (h *Handlers) events(w http.ResponseWriter, r *http.Request) error {
 	found, err := h.own(r, MayRead)
 	if err != nil {
@@ -176,9 +196,19 @@ func (h *Handlers) events(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out := make([]event, len(list))
+	out := []event{}
+	size := int64(0)
 	for i, e := range list {
-		out[i] = event{Position: e.Position, At: moment(e.At), Type: e.Type, State: e.State, Cause: e.Cause, Stream: e.Stream, Data: e.Data, Bytes: e.Bytes}
+		if size += e.Bytes; i > 0 && size > pageBytes {
+			break
+		}
+		if e.InStore {
+			if e.Data, err = h.output(r.Context(), found.ID, e); err != nil {
+				return err
+			}
+			e.Bytes = 0
+		}
+		out = append(out, event{Position: e.Position, At: moment(e.At), Type: e.Type, State: e.State, Cause: e.Cause, Stream: e.Stream, Data: e.Data, Bytes: e.Bytes})
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	return httpx.JSON(w, http.StatusOK, map[string]any{"events": out})

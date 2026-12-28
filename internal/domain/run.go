@@ -3,12 +3,18 @@ package domain
 import (
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/iRavenIO/aviary/go/link"
 	"github.com/iRavenIO/odin/pkg/errs"
 )
 
 func init() {
 	errs.Register("no_place", 503, "There is no place where a run could go yet.")
+	errs.Register("wrong_position", 409, "This part does not begin where the last one ended.")
+	errs.Register("inputs_closed", 409, "The run takes no more inputs.")
+	errs.Register("run_not_ended", 409, "The run has not ended yet.")
+	errs.Register("result_removed", 410, "The result was removed. It is kept for 30 days.")
 }
 
 const (
@@ -26,9 +32,24 @@ const (
 	// StoppedCause is the cause of a run that its owner stopped.
 	StoppedCause = "The run was stopped by its owner."
 
+	// Workspace is the input that is the folder of the run.
+	Workspace = "workspace"
+	// PatchPart is the part of a result that holds the changes. No named output has this name.
+	PatchPart = "patch"
+
+	// MostFolder is how many bytes the files of a folder may have. An archive also has headers, so it may be larger.
+	MostFolder  = 2 << 30
+	mostArchive = 3 << 30
+	// MostOutputs is how many bytes the named outputs of a run may have together.
+	MostOutputs = 2 << 30
+
 	mostWords        = 1000
 	mostCommandBytes = 128 << 10
+	mostOutputs      = 100
 )
+
+// KeepFiles is how long the files of an ended run are kept.
+const KeepFiles = 30 * 24 * time.Hour
 
 var kinds = map[string]bool{KindCommand: true}
 var levels = map[string]bool{LevelNormal: true}
@@ -39,6 +60,17 @@ type Limits struct {
 	TimeSeconds int64 `json:"time_seconds"`
 }
 
+// Upload declares the bytes of an input before they come.
+type Upload struct {
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+}
+
+// Inputs are what a run waits for.
+type Inputs struct {
+	Workspace *Upload `json:"workspace,omitempty"`
+}
+
 // Request is what a caller asks for. An empty Level or Place is chosen by the installation.
 type Request struct {
 	Kind    string   `json:"kind"`
@@ -47,6 +79,8 @@ type Request struct {
 	Command []string `json:"command"`
 	Limits  Limits   `json:"limits"`
 	Place   string   `json:"place"`
+	Inputs  Inputs   `json:"inputs"`
+	Outputs []string `json:"outputs"`
 }
 
 // Check returns the first field that is not allowed, or an empty string.
@@ -62,8 +96,31 @@ func (r Request) Check() string {
 		return "command"
 	case r.Limits.TimeSeconds < 1 || r.Limits.TimeSeconds > MostTime:
 		return "limits.time_seconds"
+	case !outputsAllowed(r.Outputs):
+		return "outputs"
+	}
+	if w := r.Inputs.Workspace; w != nil {
+		if w.Bytes < 1 || w.Bytes > mostArchive {
+			return "inputs.workspace.bytes"
+		}
+		if !digestForm.MatchString(w.SHA256) {
+			return "inputs.workspace.sha256"
+		}
 	}
 	return ""
+}
+
+var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func outputsAllowed(names []string) bool {
+	seen := map[string]bool{PatchPart: true}
+	for _, n := range names {
+		if seen[n] || !link.ValidPath(n) {
+			return false
+		}
+		seen[n] = true
+	}
+	return len(names) <= mostOutputs
 }
 
 func commandAllowed(command []string) bool {
@@ -91,6 +148,8 @@ type Run struct {
 	Command                       []string
 	Limits                        Limits
 	Place                         string
+	Inputs                        Inputs
+	Outputs                       []string
 	State                         State
 	Cause                         *string
 	CreatedAt                     int64
@@ -111,6 +170,23 @@ type Event struct {
 	State        State
 	Cause        *string
 	Stream       string
-	Data         []byte
-	Bytes        int64
+	// InStore says that Data goes to the object store, or lies there. Bytes is the length then, and the number of bytes
+	// that were left out for a gap.
+	InStore bool
+	Data    []byte
+	Bytes   int64
+}
+
+// InputPart is one part of an input that arrived. Object is where its bytes lie.
+type InputPart struct {
+	Position, Bytes int64
+	SHA256, Object  string
+}
+
+// ResultPart is the patch or a named output of a run. Number is its place in the object store.
+type ResultPart struct {
+	Number int
+	Name   string
+	Bytes  int64
+	SHA384 string
 }

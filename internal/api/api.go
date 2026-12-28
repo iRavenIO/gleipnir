@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/credential"
@@ -20,7 +21,10 @@ const (
 )
 
 // Handlers answers the routes.
-type Handlers struct{ Store *store.Store }
+type Handlers struct {
+	Store *store.Store
+	Files files.Store
+}
 
 // Routes registers the routes.
 func (h *Handlers) Routes(rt *authz.Router) {
@@ -29,6 +33,10 @@ func (h *Handlers) Routes(rt *authz.Router) {
 	rt.Handle("GET /gleipnir/v1/runs/{id}", h.read, authz.Rule{Permission: MayRead})
 	rt.Handle("POST /gleipnir/v1/runs/{id}/stop", h.stop, authz.Rule{Permission: MayControl})
 	rt.Handle("GET /gleipnir/v1/runs/{id}/events", h.events, authz.Rule{Permission: MayRead})
+	rt.Handle("GET /gleipnir/v1/runs/{id}/inputs/{input}", h.input, authz.Rule{Permission: MayRead})
+	rt.Handle("PUT /gleipnir/v1/runs/{id}/inputs/{input}", h.put, authz.Rule{Permission: MayCreate})
+	rt.Handle("GET /gleipnir/v1/runs/{id}/result", h.result, authz.Rule{Permission: MayRead})
+	rt.Handle("GET /gleipnir/v1/runs/{id}/result/{path...}", h.resultPart, authz.Rule{Permission: MayRead})
 }
 
 // owner is whom the runs of a caller belong to: the user, or the key itself when it acts for nobody. A key that acts for
@@ -57,6 +65,8 @@ type run struct {
 	Command   []string      `json:"command"`
 	Limits    domain.Limits `json:"limits"`
 	Place     string        `json:"place"`
+	Inputs    domain.Inputs `json:"inputs"`
+	Outputs   []string      `json:"outputs"`
 	State     domain.State  `json:"state"`
 	Cause     *string       `json:"cause"`
 	CreatedAt string        `json:"created_at"`
@@ -65,7 +75,7 @@ type run struct {
 
 func show(r domain.Run) run {
 	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, Level: r.Level, Image: r.Image, Command: r.Command, Limits: r.Limits,
-		Place: r.Place, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
+		Place: r.Place, Inputs: r.Inputs, Outputs: r.Outputs, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
 	if r.EndedAt != nil {
 		at := moment(*r.EndedAt)
 		out.EndedAt = &at

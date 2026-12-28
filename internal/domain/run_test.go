@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,8 +31,10 @@ func TestAllowed_OnlyTheseMoves(t *testing.T) {
 }
 
 func TestRequest_Check(t *testing.T) {
+	digest := strings.Repeat("0a", 32)
 	good := func() Request {
-		return Request{Kind: "command", Level: "normal", Image: "standard", Command: []string{"true"}, Limits: Limits{TimeSeconds: 1}}
+		return Request{Kind: "command", Level: "normal", Image: "standard", Command: []string{"true"}, Limits: Limits{TimeSeconds: 1},
+			Inputs: Inputs{Workspace: &Upload{3 << 30, digest}}, Outputs: []string{"a/report.json", "b"}}
 	}
 	require.Empty(t, good().Check())
 	for want, change := range map[string][]func(*Request){
@@ -42,6 +45,16 @@ func TestRequest_Check(t *testing.T) {
 			func(r *Request) { r.Command = []string{"a\x00"} }, func(r *Request) { r.Command = make([]string, 1001); r.Command[0] = "a" },
 			func(r *Request) { r.Command = []string{strings.Repeat("a", 128<<10+1)} }},
 		"limits.time_seconds": {func(r *Request) { r.Limits.TimeSeconds = 0 }, func(r *Request) { r.Limits.TimeSeconds = 86401 }},
+		"outputs": {func(r *Request) { r.Outputs = []string{"../a"} }, func(r *Request) { r.Outputs = []string{"/a"} }, func(r *Request) { r.Outputs = []string{""} },
+			func(r *Request) { r.Outputs = []string{"a", "a"} }, func(r *Request) { r.Outputs = []string{"patch"} },
+			func(r *Request) {
+				for i := range 101 {
+					r.Outputs = append(r.Outputs, strconv.Itoa(i))
+				}
+			}},
+		"inputs.workspace.bytes": {func(r *Request) { r.Inputs.Workspace = &Upload{0, digest} }, func(r *Request) { r.Inputs.Workspace = &Upload{3<<30 + 1, digest} }},
+		"inputs.workspace.sha256": {func(r *Request) { r.Inputs.Workspace = &Upload{1, "a"} },
+			func(r *Request) { r.Inputs.Workspace = &Upload{1, strings.ToUpper(digest)} }},
 	} {
 		for i, f := range change {
 			r := good()
