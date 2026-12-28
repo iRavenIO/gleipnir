@@ -6,7 +6,7 @@ The runner of Odin: a closed box on Kubernetes that will take a folder, a progra
 
 | Works | Not built |
 |---|---|
-| Create, list, read and stop a run of one command; a folder in, the changes out as a patch, and named outputs; its events with the output, up to 64 MiB; a time limit; a cause for every end; a set of runs for a folder with a workflow, with one report; a cluster joins and is confirmed by a signed change | The closed box on Kubernetes, keys, agents, images of adapters, the chart |
+| Create, list, read and stop a run of one command; a folder in, the changes out as a patch, and named outputs; its events with the output, up to 64 MiB; a time limit; a cause for every end; a set of runs for a folder with a workflow, with one report; a cluster joins and is confirmed by a signed change; the routes by which a controller takes runs in | The closed box on Kubernetes, keys, agents, images of adapters, the chart |
 
 ## What it will do
 
@@ -91,7 +91,7 @@ Gleipnir does not know the workflow tool. An **adapter** does, an image that the
 
 ## Members
 
-A member is a cluster whose controller joined. A cluster can join and be confirmed today, but there is no controller yet, and a confirmed cluster gets no runs. This version works with one cluster at a time.
+A member is a cluster whose controller joined. A cluster can join and be confirmed today, but there is no controller yet. A run for a confirmed cluster waits in the queue until a controller takes it. This version works with one cluster at a time.
 
 **The keys.** `gleipnir members key <file>` makes the key of an administrator, on a machine of their own. Its public half goes into a file that is made when Odin is installed. `api` and `follow` can read that file, and must not be able to write it:
 
@@ -124,6 +124,27 @@ After `gleipnir members administrators` the command prints a `checkpoint`; `glei
 - A change that the command reports as failed was signed all the same. Whoever has it can bring it in later, as long as no other change was taken in its place. Look at `gleipnir members list` before you sign anything else.
 - With `--old-is-destroyed` you state that nothing of the old cluster can run any more. The command asks you to type it in full.
 
+**How a run reaches a cluster.** The controllers call, and nothing here ever calls a cluster. The routes are under `/gleipnir/member/v1/` in [`openapi.yaml`](openapi.yaml).
+
+1. The leader takes runs in (`take`) and writes them into the log of the clusters. Owners take turns. A run whose folder has not come waits, and so does one that names a place that is `gone`.
+2. The leader tells which member has a run (`placed`). The round and the position of that entry in the log are the number of the placement, for example `2.17`.
+3. That member fetches what the run needs, makes the run within ten minutes, and says so (`started`). Until then it can fetch again.
+
+- Only a member with a vote leads. A round that is not the newest, or a term lower than the highest one seen, is refused. A term may be at most 10 above the last one, and one more for every 5 seconds since the last leader called.
+- When a number comes for a second run, the log has lost entries. Then nothing is placed until an administrator runs `gleipnir members round`.
+- `GET /gleipnir/v1/members/{id}/runs` lists what a member had, and when it fetched it. When a member has stopped calling for 90 seconds, its open runs show as `cut_off`. They show as `lost` after the moment at which the run cannot live any more: the last call, plus the run's own time limit, plus 81.5 minutes for a late begin, the steps before the command, and wrong clocks.
+- `alarm` in `GET /gleipnir/v1/members` shows the last thing a member did that no honest controller does. The program also writes it to its own log.
+
+**What these rules do not stop.** Whoever steals the key of a member with a vote can:
+
+- name a term inside the bound, and so keep the real leader out while they call;
+- take runs that name no place, name themselves for them, and fetch what those runs need;
+- say that the database was put back, and so end runs that wait and runs that are placed;
+- say that the log went back, and so stop all placing until the next round;
+- say that runs of the real leader ended or were lost.
+
+The answer is an administrator's: set the member to `gone`, take a cluster in anew, and change the keys that the runs in its list could use.
+
 **After a restore.** Write down the checkpoint that `gleipnir members list` prints, with every backup of the database. After an older database was put back:
 
 1. Start `api` again, and leave `follow` stopped. An `api` that ran on remembers the longer list and refuses the shorter one, so until then the command shows only an error 500.
@@ -131,6 +152,8 @@ After `gleipnir members administrators` the command prints a `checkpoint`; `glei
 3. Compare the one shown now with the one you wrote down for this backup. If they differ, or if nobody restored anything, stop `api` again: somebody wrote into the database.
 4. If they are the same, start `follow` again, and rename the file `<key file>.seen` on the machine of each administrator. Do not delete it.
 5. Run `gleipnir members list`, and make the changes again that came after the backup. Begin with `gone`: until then a member that you had set to `gone` counts again. A cluster that joined after the backup must join again, with a new word.
+
+Every answer to `take` counts one up, also an answer without runs, and the leader names the last count (`seen`) in every call. A database that counts fewer was put back. It gives out nothing until the leader has sent what its log holds. Then it goes on by itself. A run that may have run already ends as `interrupted` with the cause "Restored from a backup; not known whether it ran." A leader that names no count, or an old one, leaves the restore unnoticed, and a run can start a second time.
 
 If the checkpoint in the trust file is newer than the backup, `api` refuses this database. Put back a newer one.
 

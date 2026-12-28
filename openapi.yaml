@@ -321,6 +321,138 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CallAnswer" }
         "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/members/{id}/runs:
+    get:
+      summary: The runs that a member has or had, the newest number first (gleipnir.place.manage)
+      description: "This is the copy of what the leader told. A member that has stopped calling shows its open runs as cut_off, and after surely_ended_at as lost."
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: one page
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemberRuns" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/take:
+    post:
+      summary: For the leader, take runs in
+      description: "Only for a member with a vote; another gets no_vote. A round or term that is not the newest gets not_leader. A term more than 10 above the last one, and one more for every 5 seconds since it called, gets term_too_far. Owners take turns: the next run is one of the owner with the fewest runs on the clusters. A run waits until its folder has come. With open, nothing is taken: the answer is every run that was taken in and has no placement, and every open placement of the round. A leader asks with open when it begins to lead, after every take without an answer, and from time to time: a run may have been taken in though no answer told of it. After log_went_back only a new round helps. After restored the leader sends first what it holds."
+      parameters:
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Take" }
+      responses:
+        "200":
+          description: the runs
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Taken" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/placed:
+    post:
+      summary: For the leader, tell which member has a run, or that a placement ended or was lost
+      description: "Only for a member with a vote; another gets no_vote. A round or term that is not the newest gets not_leader. A term more than 10 above the last one, and one more for every 5 seconds since it called, gets term_too_far. The same words again change nothing. A number that is held for another run, or another number of this round for the same run, gets log_went_back, and the round is closed for placing."
+      parameters:
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Placed" }
+      responses:
+        "200":
+          description: done
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Nothing" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/went_back:
+    post:
+      summary: For the leader, tell that its own log is behind the copy here
+      description: "Only for a member with a vote; another gets no_vote. A round or term that is not the newest gets not_leader. A term more than 10 above the last one, and one more for every 5 seconds since it called, gets term_too_far. Until a new round nothing is taken in or placed."
+      parameters:
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Leader" }
+      responses:
+        "200":
+          description: done
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Nothing" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/restored:
+    post:
+      summary: For the leader, tell what the clusters hold, after a call was answered with restored
+      description: "Only for a member with a vote; another gets no_vote. A round or term that is not the newest gets not_leader. A term more than 10 above the last one, and one more for every 5 seconds since it called, gets term_too_far. A run that this database knows as not finished, and that the log knows as ended or cannot know, ends as interrupted. When nothing was put back this changes nothing."
+      parameters:
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Held" }
+      responses:
+        "200":
+          description: the runs that this database does not know
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Unknown" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/runs/{id}/{number}/needs:
+    get:
+      summary: For the member that has the run, fetch what it needs
+      description: "It may be asked again until started is called. The run must be made within ten minutes of the last answer. Keys are not part of it yet."
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      responses:
+        "200":
+          description: the specification, and the pieces of the folder
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Needs" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}:
+    get:
+      summary: For the member that has the run, one piece of the folder
+      description: "After the needs were fetched, and until the run has ended."
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
+        - { name: position, in: path, required: true, schema: { type: integer } }
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      responses:
+        "200":
+          description: the bytes
+          content:
+            application/octet-stream: {}
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/runs/{id}/{number}/started:
+    post:
+      summary: For the member that has the run, tell that the run was made
+      description: "From then on nobody gets its needs. A repeat changes nothing."
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      responses:
+        "200":
+          description: done
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Nothing" }
+        "default": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     Id: { name: id, in: path, required: true, schema: { type: string } }
@@ -439,7 +571,7 @@ components:
         changes: { type: array, items: { $ref: "#/components/schemas/SignedChange" } }
     Member:
       type: object
-      required: [id, kind, state, address, vote, public_key, core_pin, tags, protocol, version, created_at, last_call]
+      required: [id, kind, state, address, vote, public_key, core_pin, tags, protocol, version, created_at, last_call, free, round, term, list_version, log_head, check, alarm, alarm_at]
       additionalProperties: false
       properties:
         id: { type: string, pattern: "^mem_" }
@@ -462,6 +594,14 @@ components:
         version: { type: string }
         created_at: { type: string, format: date-time }
         last_call: { type: [string, "null"], format: date-time }
+        free: { type: [integer, "null"], description: "this and the next five are what the member says of itself" }
+        round: { type: [integer, "null"] }
+        term: { type: [integer, "null"] }
+        list_version: { type: [integer, "null"], description: "above the version of the list here, the database was put back" }
+        log_head: { type: [integer, "null"] }
+        check: { type: [object, "null"] }
+        alarm: { type: [string, "null"], description: "the last thing it did that no honest controller does: term_too_far or log_went_back" }
+        alarm_at: { type: [string, "null"], format: date-time }
     SignedChange:
       type: object
       required: [change, key, signature]
@@ -512,6 +652,12 @@ components:
       properties:
         protocol: { type: integer, enum: [1] }
         members: { type: integer, minimum: 0, description: "the version of the members that the caller has, 0 at first" }
+        tags: { $ref: "#/components/schemas/Tags", description: measured by the member }
+        check: { type: object, description: "the result of its check, at most 16 KiB" }
+        free: { type: integer, minimum: 0, description: free places }
+        round: { type: integer, minimum: 0 }
+        term: { type: integer, minimum: 0 }
+        log_head: { type: integer, minimum: 0, description: "a counter that rises with every write of its log" }
     CallAnswer:
       type: object
       required: [version, round, state, changes]
@@ -521,6 +667,141 @@ components:
         round: { type: integer }
         state: { type: string, enum: [active, draining] }
         changes: { type: array, items: { $ref: "#/components/schemas/SignedChange" } }
+    Seen:
+      type: string
+      pattern: "^(lif_[0-9a-z]{26}\\.[0-9]{1,15})?$"
+      description: "How many calls to take the database has answered. Every answer to take has one, also an answer without runs. The leader keeps the last one in its log and in a safe place over a new round, and names it in every call. Only so does it show that the database was put back; a leader that names none, or an old one, leaves a restore unnoticed, and a run can start a second time. Empty only for a cluster that never had an answer."
+    PlaceNumber: { type: string, pattern: "^[1-9][0-9]*\\.[1-9][0-9]*$", description: "round and position of the entry in the log, compared round first" }
+    RunIDs: { type: array, items: { type: string, pattern: "^run_" } }
+    Nothing: { type: object, additionalProperties: false }
+    Leader:
+      type: object
+      required: [protocol, round, term]
+      additionalProperties: false
+      properties:
+        protocol: { type: integer, enum: [1] }
+        round: { type: integer, minimum: 0, description: the round of the installation }
+        term: { type: integer, minimum: 1, description: the term of the leader }
+        seen: { $ref: "#/components/schemas/Seen" }
+    Take:
+      type: object
+      required: [protocol, round, term]
+      additionalProperties: false
+      properties:
+        protocol: { type: integer, enum: [1] }
+        round: { type: integer, minimum: 0, description: the round of the installation }
+        term: { type: integer, minimum: 1, description: the term of the leader }
+        seen: { $ref: "#/components/schemas/Seen" }
+        want: { type: integer, minimum: 1, maximum: 1000, description: "how many runs, unless open is set" }
+        open: { type: boolean }
+    Taken:
+      type: object
+      required: [seen, runs, placements]
+      additionalProperties: false
+      properties:
+        seen: { $ref: "#/components/schemas/Seen" }
+        runs:
+          type: array
+          items:
+            type: object
+            required: [id, owner, level, members]
+            additionalProperties: false
+            properties:
+              id: { type: string, pattern: "^run_" }
+              owner: { type: string }
+              level: { type: string }
+              members: { type: array, items: { type: string }, description: "the members it may go to; empty when it may go to any" }
+        placements: { type: array, items: { $ref: "#/components/schemas/OpenPlacement" } }
+    OpenPlacement:
+      type: object
+      required: [run, member, number]
+      additionalProperties: false
+      properties:
+        run: { type: string, pattern: "^run_" }
+        member: { type: string, pattern: "^mem_" }
+        number: { $ref: "#/components/schemas/PlaceNumber" }
+    Placed:
+      type: object
+      required: [protocol, round, term, run, member, number, state]
+      additionalProperties: false
+      properties:
+        protocol: { type: integer, enum: [1] }
+        round: { type: integer, minimum: 0, description: the round of the installation }
+        term: { type: integer, minimum: 1, description: the term of the leader }
+        seen: { $ref: "#/components/schemas/Seen" }
+        run: { type: string, pattern: "^run_" }
+        member: { type: string, pattern: "^mem_" }
+        number: { $ref: "#/components/schemas/PlaceNumber" }
+        state: { type: string, enum: [placed, ended, lost] }
+    Held:
+      type: object
+      required: [protocol, round, term, restore, log_whole_since]
+      additionalProperties: false
+      properties:
+        protocol: { type: integer, enum: [1] }
+        round: { type: integer, minimum: 0, description: the round of the installation }
+        term: { type: integer, minimum: 1, description: the term of the leader }
+        seen: { $ref: "#/components/schemas/Seen" }
+        restore: { type: string, description: "what the answer restored gave under details.restore. A call for another restore changes nothing" }
+        log_whole_since: { type: string, format: date-time }
+        runs: { $ref: "#/components/schemas/RunIDs", description: taken in and not placed }
+        placements: { type: array, items: { $ref: "#/components/schemas/OpenPlacement" } }
+        ended: { $ref: "#/components/schemas/RunIDs", description: ended in the last 24 hours }
+    Unknown:
+      type: object
+      required: [unknown, seen]
+      additionalProperties: false
+      properties:
+        seen: { $ref: "#/components/schemas/Seen" }
+        unknown: { $ref: "#/components/schemas/RunIDs" }
+    Needs:
+      type: object
+      required: [id, owner, kind, level, image, command, limits, inputs, outputs, workspace]
+      additionalProperties: false
+      properties:
+        id: { type: string, pattern: "^run_" }
+        owner: { type: string }
+        kind: { type: string }
+        level: { type: string }
+        image: { type: string }
+        command: { type: array, items: { type: string } }
+        limits: { type: object }
+        inputs: { type: object }
+        outputs: { type: array, items: { type: string } }
+        workspace:
+          type: array
+          items:
+            type: object
+            required: [position, bytes, sha256]
+            additionalProperties: false
+            properties:
+              position: { type: integer, description: the place of its first byte in the folder }
+              bytes: { type: integer }
+              sha256: { type: string }
+    MemberRuns:
+      type: object
+      required: [runs, next_cursor]
+      additionalProperties: false
+      properties:
+        next_cursor: { type: [string, "null"] }
+        runs:
+          type: array
+          items:
+            type: object
+            required: [run, owner, number, state, note, placed_at, needs_at, started_at, ended_at, last_call, surely_ended_at]
+            additionalProperties: false
+            properties:
+              run: { type: string }
+              owner: { type: string }
+              number: { $ref: "#/components/schemas/PlaceNumber" }
+              state: { type: string, enum: [placed, ended, lost, cut_off] }
+              note: { type: string }
+              placed_at: { type: string, format: date-time }
+              needs_at: { type: [string, "null"], description: "when the member last fetched the run, and with it whatever keys the run may use" }
+              started_at: { type: [string, "null"] }
+              ended_at: { type: [string, "null"] }
+              last_call: { type: [string, "null"] }
+              surely_ended_at: { type: [string, "null"], description: "after this the run cannot live any more" }
     InputStatus:
       type: object
       required: [bytes, declared_bytes]

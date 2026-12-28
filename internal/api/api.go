@@ -12,6 +12,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/credential"
 	"github.com/iRavenIO/odin/pkg/errs"
+	"github.com/iRavenIO/odin/pkg/httpx"
 )
 
 // The permissions of who runs something. Each reaches the caller's own runs only.
@@ -23,6 +24,9 @@ const (
 
 // MayManage is the permission of who takes clusters in and lets them go.
 const MayManage = "gleipnir.place.manage"
+
+// memberRate is how many calls a minute a controller may make.
+const memberRate = 3000
 
 // Handlers answers the routes.
 type Handlers struct {
@@ -50,10 +54,23 @@ func (h *Handlers) Routes(rt *authz.Router) {
 	rt.Handle("GET /gleipnir/v1/members", h.listMembers, authz.Rule{Permission: MayManage})
 	rt.Handle("PATCH /gleipnir/v1/members", h.changeMembers, authz.Rule{Permission: MayManage})
 	rt.Handle("PATCH /gleipnir/v1/members/{id}", h.changeMembers, authz.Rule{Permission: MayManage})
+	rt.Handle("GET /gleipnir/v1/members/{id}/runs", h.runsOnMember, authz.Rule{Permission: MayManage})
 	rt.Handle("POST /gleipnir/v1/members/words", h.makeWord, authz.Rule{Permission: MayManage})
 	// A controller is no caller of Odin: it shows a word, and later the key it got for it.
 	rt.Handle("POST /gleipnir/member/v1/join", h.join, authz.Rule{AllowAnonymous: true})
-	rt.Handle("POST /gleipnir/member/v1/call", h.memberCall, authz.Rule{AllowAnonymous: true})
+	for pattern, handler := range map[string]func(http.ResponseWriter, *http.Request) error{
+		"POST /gleipnir/member/v1/call":                                   h.memberCall,
+		"POST /gleipnir/member/v1/take":                                   h.takeRuns,
+		"POST /gleipnir/member/v1/placed":                                 h.placed,
+		"POST /gleipnir/member/v1/went_back":                              h.wentBack,
+		"POST /gleipnir/member/v1/restored":                               h.restored,
+		"GET /gleipnir/member/v1/runs/{id}/{number}/needs":                h.needs,
+		"GET /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}": h.folderPiece,
+		"POST /gleipnir/member/v1/runs/{id}/{number}/started":             h.started,
+	} {
+		// All runs of a cluster come from one address, and each needs several calls.
+		rt.Handle(pattern, handler, authz.Rule{AllowAnonymous: true}, httpx.Rate("member", memberRate))
+	}
 	rt.Handle("GET /gleipnir/v1/runs/{id}/result", h.result, authz.Rule{Permission: MayRead})
 	rt.Handle("GET /gleipnir/v1/runs/{id}/result/{path...}", h.resultPart, authz.Rule{Permission: MayRead})
 }

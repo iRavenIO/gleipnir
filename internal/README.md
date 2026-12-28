@@ -23,6 +23,7 @@ All Go code of Gleipnir except the program and the migrations. Go lets no other 
 - A state changes only by `store.Move`, which writes the state and its event together.
 - A line of a set starts only by `store.Admit`, and its run is made only by `store.LineRun`, so there is one.
 - Whether a cluster is confirmed says only `members.Directory`, never a row of `gleipnir_members`.
+- What a leader does goes through `Store.fence` and `Store.led`: the statements that accept its term come first in the same write, and every other statement of that write asks whether they did.
 - Bytes go to the object store first and are noted in the tables after that.
 - An archive is hostile, and so is everything that a program leaves in its folder.
 - No command and no output goes into a log.

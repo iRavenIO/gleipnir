@@ -160,12 +160,14 @@ type Run struct {
 	Command                       []string
 	Limits                        Limits
 	Place                         string
-	Inputs                        Inputs
-	Outputs                       []string
-	State                         State
-	Cause                         *string
-	CreatedAt                     int64
-	EndedAt                       *int64
+	// Bound are the members that it may go to. An empty list means any.
+	Bound     []string
+	Inputs    Inputs
+	Outputs   []string
+	State     State
+	Cause     *string
+	CreatedAt int64
+	EndedAt   *int64
 	// ExitStatus is that of the command, if it ended by itself.
 	ExitStatus *int64
 	// Set is the set that the run belongs to, or empty, and Number its number there.

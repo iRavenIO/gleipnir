@@ -129,7 +129,7 @@ func (h *Handlers) createSet(w http.ResponseWriter, r *http.Request) error {
 		return fault(err)
 	}
 	if first == nil {
-		at, err := h.Store.Place(r.Context(), in.Place)
+		at, err := h.where(r, in.Place)
 		if errors.Is(err, store.ErrNoPlace) && in.Place != "" {
 			return httpx.Invalid("place")
 		}

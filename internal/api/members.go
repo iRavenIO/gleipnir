@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -38,6 +39,15 @@ type member struct {
 	Version   string        `json:"version"`
 	CreatedAt string        `json:"created_at"`
 	LastCall  *string       `json:"last_call"`
+	// What the member says of itself.
+	Free        *int64          `json:"free"`
+	Round       *int64          `json:"round"`
+	Term        *int64          `json:"term"`
+	ListVersion *int64          `json:"list_version"`
+	LogHead     *int64          `json:"log_head"`
+	Check       json.RawMessage `json:"check"`
+	Alarm       *string         `json:"alarm"`
+	AlarmAt     *string         `json:"alarm_at"`
 }
 
 type membership struct {
@@ -76,10 +86,11 @@ func (h *Handlers) listMembers(w http.ResponseWriter, r *http.Request) error {
 	}
 	for _, m := range rows {
 		v := member{ID: m.ID, Kind: m.Kind, State: m.State, Address: m.Address, Vote: m.Vote, PublicKey: m.PublicKey, CorePin: m.CorePin,
-			Tags: tags{m.Measured, m.Stated, m.Tags}, Protocol: m.Protocol, Version: m.Version, CreatedAt: moment(m.CreatedAt)}
-		if m.LastCall != nil {
-			at := moment(*m.LastCall)
-			v.LastCall = &at
+			Tags: tags{m.Measured, m.Stated, m.Tags}, Protocol: m.Protocol, Version: m.Version, CreatedAt: moment(m.CreatedAt),
+			LastCall: momentOr(m.LastCall), Free: m.Free, Round: m.Round, Term: m.Term, ListVersion: m.ListVersion, LogHead: m.LogHead,
+			Alarm: m.Alarm, AlarmAt: momentOr(m.AlarmAt)}
+		if m.Checked != nil {
+			v.Check = json.RawMessage(*m.Checked)
 		}
 		out.Members = append(out.Members, v)
 	}
@@ -301,7 +312,13 @@ func (h *Handlers) memberCall(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Protocol int64 `json:"protocol"`
 		// Members is the version of the list that the member has.
-		Members int64 `json:"members"`
+		Members int64           `json:"members"`
+		Tags    []string        `json:"tags"`
+		Check   json.RawMessage `json:"check"`
+		Free    int64           `json:"free"`
+		Round   int64           `json:"round"`
+		Term    int64           `json:"term"`
+		LogHead int64           `json:"log_head"`
 	}
 	if err := httpx.Decode(r, &in, httpx.MaxBody); err != nil {
 		return err
@@ -309,14 +326,19 @@ func (h *Handlers) memberCall(w http.ResponseWriter, r *http.Request) error {
 	if err := spoken(in.Protocol); err != nil {
 		return err
 	}
-	if in.Members < 0 || in.Members > list.Version {
+	// A member that knows more changes than are stored here is shown to the administrators: this database was put back.
+	if in.Members < 0 || in.Members > mostTerm {
 		return httpx.Invalid("members")
+	}
+	says := store.Said{Protocol: in.Protocol, Members: in.Members, Tags: in.Tags, Check: in.Check, Free: in.Free, Round: in.Round, Term: in.Term, LogHead: in.LogHead}
+	if err := said(says); err != nil {
+		return err
 	}
 	changes, _, err := h.Store.Changes(r.Context(), in.Members)
 	if err != nil {
 		return err
 	}
-	if err := h.Store.Called(r.Context(), e.ID, in.Protocol); err != nil {
+	if err := h.Store.Called(r.Context(), e.ID, says); err != nil {
 		return err
 	}
 	return httpx.JSON(w, http.StatusOK, struct {

@@ -24,6 +24,10 @@ type Member struct {
 	Version          string
 	LastCall         *int64
 	CreatedAt        int64
+	// The rest is what the member said of itself in its last call, and the last thing it did that no honest one does.
+	Free, Round, Term, ListVersion, LogHead *int64
+	Checked, Alarm                          *string
+	AlarmAt                                 *int64
 }
 
 // AddWord keeps the hash of a new word.
@@ -58,7 +62,7 @@ func (s *Store) Join(ctx context.Context, word string, m Member, keyHash string)
 
 func (s *Store) members(ctx context.Context, sql string, args ...any) ([]Member, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, kind, state, address, vote, public_key, core_pin, tags_measured, tags_stated, tags_granted," +
-		" protocol, version, last_call, created_at FROM gleipnir_members" + sql, Args: args})
+		" protocol, version, last_call, created_at, free, round, term, list_version, log_head, checked, alarm, alarm_at FROM gleipnir_members" + sql, Args: args})
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +72,8 @@ func (s *Store) members(ctx context.Context, sql string, args ...any) ([]Member,
 		var state, pin, measured, stated, granted string
 		var vote int64
 		if err := rows.Scan(&m.ID, &m.Kind, &state, &m.Address, &vote, &m.PublicKey, &pin, &measured, &stated, &granted,
-			&m.Protocol, &m.Version, &m.LastCall, &m.CreatedAt); err != nil {
+			&m.Protocol, &m.Version, &m.LastCall, &m.CreatedAt,
+			&m.Free, &m.Round, &m.Term, &m.ListVersion, &m.LogHead, &m.Checked, &m.Alarm, &m.AlarmAt); err != nil {
 			return nil, err
 		}
 		m.State, m.Vote = members.State(state), vote == 1
@@ -95,10 +100,25 @@ func (s *Store) MemberByKey(ctx context.Context, keyHash string) (*Member, error
 	return &found[0], nil
 }
 
-// Called notes a call of a member.
-func (s *Store) Called(ctx context.Context, id string, protocol int64) error {
-	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_members SET last_call = ?, protocol = ? WHERE tenant_id = ? AND id = ?",
-		Args: []any{s.now(), protocol, s.Tenant, id}})
+// Said is what a member says of itself in a call.
+type Said struct {
+	Protocol int64
+	// Members is the version of the list that it has.
+	Members, Free, Round, Term, LogHead int64
+	Tags                                []string
+	// Check is the result of its own check, as JSON, or nothing.
+	Check json.RawMessage
+}
+
+// Called notes a call of a member, and what it says of itself.
+func (s *Store) Called(ctx context.Context, id string, m Said) error {
+	tags, err := json.Marshal(append([]string{}, m.Tags...))
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_members SET last_call = ?, protocol = ?, tags_measured = ?, checked = ?, free = ?, round = ?," +
+		" term = ?, list_version = ?, log_head = ? WHERE tenant_id = ? AND id = ?",
+		Args: []any{s.now(), m.Protocol, string(tags), orNull(string(m.Check)), m.Free, m.Round, m.Term, m.Members, m.LogHead, s.Tenant, id}})
 	return err
 }
 
