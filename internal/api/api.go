@@ -37,6 +37,7 @@ func (h *Handlers) Routes(rt *authz.Router) {
 	rt.Handle("PUT /gleipnir/v1/runs/{id}/inputs/{input}", h.put, authz.Rule{Permission: MayCreate})
 	rt.Handle("POST /gleipnir/v1/sets", h.createSet, authz.Rule{Permission: MayCreate})
 	rt.Handle("GET /gleipnir/v1/sets/{id}", h.readSet, authz.Rule{Permission: MayRead})
+	rt.Handle("GET /gleipnir/v1/sets/{id}/report", h.report, authz.Rule{Permission: MayRead})
 	rt.Handle("POST /gleipnir/v1/sets/{id}/stop", h.stopSet, authz.Rule{Permission: MayControl})
 	rt.Handle("GET /gleipnir/v1/sets/{id}/inputs/{input}", h.setInput, authz.Rule{Permission: MayRead})
 	rt.Handle("PUT /gleipnir/v1/sets/{id}/inputs/{input}", h.putSet, authz.Rule{Permission: MayCreate})

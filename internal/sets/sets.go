@@ -1,4 +1,4 @@
-// Package sets drives sets: the plan, then its lines. A set creates ordinary runs through the store and knows nothing of
+// Package sets drives sets: the plan, its lines, then the report. A set creates ordinary runs through the store and knows nothing of
 // places. Every step is a conditional write, so several copies may work on one set, and a new copy goes on where one was
 // lost.
 package sets
@@ -109,7 +109,11 @@ func (k *Keeper) step(ctx context.Context, s domain.Set) (bool, error) {
 	if s.State == domain.SetPlanning {
 		return k.plan(ctx, s, lines[0])
 	}
-	return k.lines(ctx, s, lines[1:])
+	plan := lines[1:]
+	if n := len(plan) - 1; n >= 0 && plan[n].Number == domain.ReportLine {
+		return k.report(ctx, s, plan[:n], plan[n])
+	}
+	return k.lines(ctx, s, plan)
 }
 
 // follow sees to the run of a line that is running, and tells whether the line ended.
@@ -128,7 +132,7 @@ func (k *Keeper) follow(ctx context.Context, s domain.Set, l domain.Line) (bool,
 	if r.Cause != nil {
 		cause = *r.Cause
 	}
-	if l.Number > 0 && r.State == domain.Failed && r.ExitStatus != nil && *r.ExitStatus == domain.StatusWaits {
+	if l.Number > 0 && !r.IsReport() && r.State == domain.Failed && r.ExitStatus != nil && *r.ExitStatus == domain.StatusWaits {
 		cause = domain.WaitsCause
 	}
 	return true, k.Store.EndLine(ctx, s.ID, l.Number, domain.LineRunning, to, cause)
@@ -152,7 +156,7 @@ func (k *Keeper) plan(ctx context.Context, s domain.Set, plan domain.Line) (bool
 	case plan.State == domain.LineInterrupted:
 		return end(domain.SetInterrupted, "The plan was interrupted. "+text(plan.Cause))
 	}
-	lines, err := k.read(ctx, plan.Run)
+	lines, err := k.read(ctx, s, plan.Run)
 	var broken *domain.PlanError
 	if errors.As(err, &broken) {
 		return end(domain.SetFailed, broken.Error())
@@ -188,7 +192,7 @@ func (k *Keeper) folder(ctx context.Context, s domain.Set) (bool, error) {
 }
 
 // read reads the plan that the run of a plan gave.
-func (k *Keeper) read(ctx context.Context, run string) ([]domain.PlanLine, error) {
+func (k *Keeper) read(ctx context.Context, s domain.Set, run string) ([]domain.PlanLine, error) {
 	parts, err := k.Store.Result(ctx, run)
 	if err != nil {
 		return nil, err
@@ -203,7 +207,7 @@ func (k *Keeper) read(ctx context.Context, run string) ([]domain.PlanLine, error
 		if p.Bytes == 0 {
 			return domain.ReadPlan(nil)
 		}
-		r, err := k.Files.Get(ctx, files.Result(run, p.Number))
+		r, err := k.Files.Get(ctx, files.Result(files.OfRun(domain.Run{ID: run, Set: s.ID}), p.Number))
 		if err != nil {
 			return nil, err
 		}
@@ -219,17 +223,13 @@ func (k *Keeper) read(ctx context.Context, run string) ([]domain.PlanLine, error
 
 func (k *Keeper) lines(ctx context.Context, s domain.Set, lines []domain.Line) (bool, error) {
 	running := 0
-	var waiting, failed, interrupted []domain.Line
+	var waiting []domain.Line
 	for _, l := range lines {
 		switch l.State {
 		case domain.LineRunning:
 			running++
 		case domain.LineWaiting:
 			waiting = append(waiting, l)
-		case domain.LineFailed:
-			failed = append(failed, l)
-		case domain.LineInterrupted:
-			interrupted = append(interrupted, l)
 		}
 	}
 	if room := min(domain.LinesAtOnce-running, len(waiting)); room > 0 {
@@ -243,16 +243,30 @@ func (k *Keeper) lines(ctx context.Context, s domain.Set, lines []domain.Line) (
 	if running+len(waiting) > 0 {
 		return false, nil
 	}
-	to, cause := domain.SetCompleted, "Every line ended well."
-	switch {
-	case s.StopAsked:
-		to, cause = domain.SetInterrupted, domain.StoppedSetCause
-	case len(failed) > 0:
-		to, cause = domain.SetFailed, which(failed, len(lines), "failed")
-	case len(interrupted) > 0:
-		to, cause = domain.SetInterrupted, which(interrupted, len(lines), "were interrupted")
+	if s.StopAsked {
+		return true, k.Store.EndSet(ctx, s.ID, domain.SetRunning, domain.SetInterrupted, domain.StoppedSetCause)
 	}
-	return true, k.Store.EndSet(ctx, s.ID, domain.SetRunning, to, cause)
+	return true, k.Store.BeginReport(ctx, s.ID)
+}
+
+// outcome is how a set ends by its lines, which have all ended.
+func outcome(lines []domain.Line) (domain.SetState, string) {
+	var failed, interrupted []domain.Line
+	for _, l := range lines {
+		switch l.State {
+		case domain.LineFailed:
+			failed = append(failed, l)
+		case domain.LineInterrupted:
+			interrupted = append(interrupted, l)
+		}
+	}
+	switch {
+	case len(failed) > 0:
+		return domain.SetFailed, which(failed, len(lines), "failed")
+	case len(interrupted) > 0:
+		return domain.SetInterrupted, which(interrupted, len(lines), "were interrupted")
+	}
+	return domain.SetCompleted, "Every line ended well."
 }
 
 func which(lines []domain.Line, all int, what string) string {

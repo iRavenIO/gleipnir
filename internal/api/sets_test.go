@@ -3,11 +3,13 @@ package api
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/gleipnir/internal/apitest"
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/ids"
 )
@@ -42,7 +44,7 @@ func TestSets(t *testing.T) {
 
 	at := setsPath + "/" + first["id"].(string)
 	put := at + "/inputs/workspace?position="
-	for _, route := range [][2]string{{"GET", at}, {"POST", at + "/stop"}, {"GET", at + "/inputs/workspace"}, {"PUT", put + "0"}} {
+	for _, route := range [][2]string{{"GET", at}, {"POST", at + "/stop"}, {"GET", at + "/inputs/workspace"}, {"GET", at + "/report"}, {"PUT", put + "0"}} {
 		b.refused("not_found", 404, other, route[0], route[1], "", "ab")
 		b.refused("forbidden", 403, b.issuer.Token(t, nil), route[0], route[1], "", "ab")
 	}
@@ -61,10 +63,81 @@ func TestSets(t *testing.T) {
 		require.True(t, strings.HasPrefix(k, "sets/"+first["id"].(string)+"/inputs/workspace/"), k)
 	}
 
+	b.refused("not_found", 404, me, "GET", at+"/report", "", "")
 	require.NoError(t, b.store.AddLines(t.Context(), first["id"].(string), []domain.PlanLine{{Name: "a", Command: []string{"x"}}}))
 	for range 2 {
 		status, out = b.call(me, "POST", at+"/stop", "", "")
 		require.Equal(t, 200, status)
 		require.Equal(t, []any{map[string]any{"name": "a", "state": "waiting", "cause": nil, "run": nil}}, out["lines"])
 	}
+}
+
+// The report and the results of the lines are there until thirty days after the end of the set, however long ago they ended.
+func TestSetReport(t *testing.T) {
+	setReport(t, domain.LineCompleted)
+}
+
+// The run of the report was stopped, or failed, when its file was there: nobody knows whether it is whole.
+func TestSetReport_OfARunThatDidNotEndWell_IsNone(t *testing.T) {
+	setReport(t, domain.LineInterrupted)
+	setReport(t, domain.LineFailed)
+}
+
+func setReport(t *testing.T, end domain.LineState) {
+	t.Helper()
+	b := open(t)
+	b.place()
+	ctx := t.Context()
+	user := ids.New("usr")
+	token := func() string { return b.issuer.Token(t, map[string]any{"role": "admin", "sub": user}) }
+	at, err := b.store.Place(ctx, "")
+	require.NoError(t, err)
+	set := domain.Set{ID: ids.New("set"), Owner: user, Kind: "flow", Adapter: "tool", Scenario: "all", Level: "normal", Place: at.ID,
+		Limits: domain.Limits{TimeSeconds: 1}, Inputs: domain.Inputs{Workspace: &domain.Upload{Bytes: 1, SHA256: strings.Repeat("a", 64)}}}
+	_, err = b.store.CreateSet(ctx, set, "a", "")
+	require.NoError(t, err)
+	sum := strings.Repeat("a", 96)
+	runOf := func(number int, name, text string, end domain.LineState) domain.Run {
+		require.NoError(t, b.store.Admit(ctx, set.ID, number))
+		r, err := b.store.LineRun(ctx, set, domain.Line{Number: number, Name: name})
+		require.NoError(t, err)
+		b.goOn(r.ID, domain.Preparing, domain.Starting, domain.Running, domain.Ending)
+		require.NoError(t, b.files.Put(ctx, files.Result(files.OfRun(r), 1), strings.NewReader(text), int64(len(text))))
+		require.NoError(t, b.store.KeepResult(ctx, r.ID, "cpy_a", []domain.ResultPart{{Name: "patch", SHA384: sum},
+			{Number: 1, Name: r.Outputs[0], Bytes: int64(len(text)), SHA384: sum}}))
+		b.goOnFrom(r.ID, domain.Ending, 6, domain.Completed)
+		require.NoError(t, b.store.EndLine(ctx, set.ID, number, domain.LineRunning, end, ""))
+		return r
+	}
+	require.NoError(t, b.store.AddLines(ctx, set.ID, []domain.PlanLine{{Name: "a", Command: []string{"x"}, Outputs: []string{"out"}}}))
+	runOf(0, "", "{}", domain.LineCompleted)
+	require.NoError(t, b.store.BeginLines(ctx, set.ID))
+	line := runOf(1, "a", "line", domain.LineCompleted)
+	b.clock.Add(domain.KeepFiles + time.Minute)
+	require.NoError(t, b.store.BeginReport(ctx, set.ID))
+	path := setsPath + "/" + set.ID
+	_, out := b.call(token(), "GET", path, "", "")
+	require.Equal(t, "reporting", out["state"])
+	require.Nil(t, out["report"])
+	runOf(domain.ReportLine, "", `{"all":1}`, end)
+	require.NoError(t, b.store.EndSet(ctx, set.ID, domain.SetReporting, domain.SetCompleted, "An end."))
+
+	_, out = b.call(token(), "GET", path, "", "")
+	if end != domain.LineCompleted {
+		require.Nil(t, out["report"])
+		b.refused("not_found", 404, token(), "GET", path+"/report", "", "")
+		return
+	}
+	require.Equal(t, map[string]any{"bytes": 9.0, "sha384": sum}, out["report"])
+	require.Len(t, out["lines"], 1)
+	res, text := b.bytes(token(), path+"/report")
+	require.Equal(t, 200, res.StatusCode)
+	require.Equal(t, `{"all":1}`, text)
+	require.Equal(t, "attachment", res.Header.Get("Content-Disposition"))
+	of := runs + "/" + line.ID + "/result/out"
+	_, text = b.bytes(token(), of)
+	require.Equal(t, "line", text)
+	b.clock.Add(domain.KeepFiles + time.Minute)
+	b.refused("result_removed", 410, token(), "GET", path+"/report", "", "")
+	b.refused("result_removed", 410, token(), "GET", of, "", "")
 }

@@ -66,7 +66,7 @@ func (s *stand) Start(ctx context.Context, j place.Job) (place.Work, error) {
 	switch j.Command[0] {
 	case "none":
 		return nil, errors.New("there is nothing")
-	case "exit":
+	case "exit", "report":
 		w.exit.Status = n
 		w.once.Do(func() { close(w.done) })
 	case "mix":
@@ -103,6 +103,10 @@ func (w *standWork) Collect(_ context.Context, outputs []string, keep func(strin
 	for _, name := range outputs {
 		if name == "huge" {
 			return errors.Join(err, keep(name, domain.MostOutputs+1, nil))
+		}
+		if name == "large" {
+			err = errors.Join(err, keep(name, domain.MostSetOutput+1, nil))
+			continue
 		}
 		err = errors.Join(err, keep(name, int64(len(name)), strings.NewReader(name)))
 	}
@@ -332,7 +336,7 @@ func TestFollow_OutputOverTheBound_LeavesAGap(t *testing.T) {
 		switch {
 		case e.InStore:
 			require.Empty(t, e.Data)
-			r, err := b.files.Get(t.Context(), files.Output(id, e.Position))
+			r, err := b.files.Get(t.Context(), files.Output(files.Of(id), e.Position))
 			require.NoError(t, err)
 			data, err := io.ReadAll(r)
 			require.NoError(t, err)

@@ -24,14 +24,17 @@ import (
 // waits creates a run that waits for this folder.
 func (b *bench) waits(folder string, outputs ...string) string {
 	b.t.Helper()
+	return b.create(domain.Run{Command: []string{"exit", "0"}, Outputs: outputs, Inputs: b.declared(folder)})
+}
+
+func (b *bench) declared(folder string) domain.Inputs {
 	sum := sha256.Sum256([]byte(folder))
-	return b.create(domain.Run{Command: []string{"exit", "0"}, Outputs: outputs,
-		Inputs: domain.Inputs{Workspace: &domain.Upload{Bytes: int64(len(folder)), SHA256: hex.EncodeToString(sum[:])}}})
+	return domain.Inputs{Workspace: &domain.Upload{Bytes: int64(len(folder)), SHA256: hex.EncodeToString(sum[:])}}
 }
 
 func (b *bench) send(id string, position int, text string) {
 	b.t.Helper()
-	p := domain.InputPart{Position: int64(position), Bytes: int64(len(text)), Object: files.Input(id, "workspace") + strconv.Itoa(position)}
+	p := domain.InputPart{Position: int64(position), Bytes: int64(len(text)), Object: files.Input(files.Of(id), "workspace") + strconv.Itoa(position)}
 	require.NoError(b.t, b.files.Put(b.t.Context(), p.Object, strings.NewReader(text), p.Bytes))
 	there, err := b.store.AddPart(b.t.Context(), id, domain.Workspace, p)
 	require.NoError(b.t, err)
@@ -59,7 +62,7 @@ func TestFollow_StartsWithTheLastPart_AndKeepsTheResult(t *testing.T) {
 	for i, p := range parts {
 		sum := sha512.Sum384([]byte(want[2*i+1]))
 		require.Equal(t, domain.ResultPart{Number: i, Name: want[2*i], Bytes: int64(len(want[2*i+1])), SHA384: hex.EncodeToString(sum[:])}, p)
-		r, err := b.files.Get(t.Context(), files.Result(id, i))
+		r, err := b.files.Get(t.Context(), files.Result(files.Of(id), i))
 		require.NoError(t, err)
 		got, err := io.ReadAll(r)
 		require.NoError(t, err)
@@ -226,12 +229,22 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	_, err := b.store.CreateSet(t.Context(), set, "a", "")
 	require.NoError(t, err)
 	b.send(set.ID, 0, "a")
+	// A run of the set ended with the others, and its files stay until the set has ended for so long.
+	stop = b.run(f)
+	of := b.create(domain.Run{Command: []string{"say", strconv.Itoa(inStore + 9)}, Outputs: []string{"report"}, Set: set.ID})
+	b.ended(of)
+	stop()
+	keys := len(b.files.Keys())
+	clk.Add(time.Hour)
 	require.NoError(t, b.store.EndLine(t.Context(), set.ID, 0, domain.LineWaiting, domain.LineFailed, "An end."))
 	require.NoError(t, b.store.EndSet(t.Context(), set.ID, domain.SetPlanning, domain.SetFailed, "An end."))
-	require.Len(t, b.files.Keys(), 3)
 	clk.Add(domain.KeepFiles)
 	require.NoError(t, f.cleanOnce(t.Context()))
-	require.Len(t, b.files.Keys(), 3)
+	left := b.files.Keys()
+	require.Len(t, left, keys-2, "those of the run that belongs to no set are gone")
+	for _, k := range left {
+		require.True(t, strings.HasPrefix(k, "sets/"+set.ID+"/"), k)
+	}
 	clk.Add(time.Minute)
 	b.files.Down(true)
 	require.Error(t, f.cleanOnce(t.Context()))
@@ -246,4 +259,10 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	require.Equal(t, domain.EventGap, events[len(events)-3].Type)
 	require.EqualValues(t, 9, events[len(events)-3].Bytes)
 	b.states(id)
+	parts, err := b.store.Result(t.Context(), of)
+	require.NoError(t, err)
+	require.Empty(t, parts)
+	events, err = b.store.Events(t.Context(), of, 0, 200)
+	require.NoError(t, err)
+	require.Equal(t, domain.EventGap, events[len(events)-3].Type)
 }

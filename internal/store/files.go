@@ -76,11 +76,12 @@ func (s *Store) Result(ctx context.Context, run string) ([]domain.ResultPart, er
 	return out, nil
 }
 
-// WithOldFiles lists runs and sets that ended longer ago than files are kept and whose files were not removed yet.
+// WithOldFiles lists sets, and runs that belong to none, that ended longer ago than files are kept and whose files were
+// not removed yet.
 func (s *Store) WithOldFiles(ctx context.Context, limit int) ([]string, error) {
 	const old = " WHERE tenant_id = ? AND ended_at < ? AND files_removed_at IS NULL"
 	before := s.now() - domain.KeepFiles.Milliseconds()
-	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, ended_at FROM gleipnir_runs" + old +
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, ended_at FROM gleipnir_runs" + old + " AND set_id IS NULL" +
 		" UNION ALL SELECT id, ended_at FROM gleipnir_sets" + old + " ORDER BY ended_at LIMIT ?",
 		Args: []any{s.Tenant, before, s.Tenant, before, limit}})
 	if err != nil {
@@ -98,14 +99,15 @@ func (s *Store) WithOldFiles(ctx context.Context, limit int) ([]string, error) {
 	return out, nil
 }
 
-// ForgetFiles removes what names files of a run or a set. Output in the object store becomes a gap. It comes before the removal of
-// the files, and FilesRemoved after it.
-func (s *Store) ForgetFiles(ctx context.Context, run string) error {
+// ForgetFiles removes what names files of a run, or of a set and all its runs. Output in the object store becomes a gap.
+// It comes before the removal of the files, and FilesRemoved after it.
+func (s *Store) ForgetFiles(ctx context.Context, id string) error {
+	const of = " WHERE (run_id = ? OR run_id IN (SELECT id FROM gleipnir_runs WHERE set_id = ?))"
 	_, err := s.DB.Exec(ctx,
-		rq.Stmt{SQL: "UPDATE gleipnir_events SET type = ?, stream = NULL, in_store = NULL WHERE run_id = ? AND in_store = 1",
-			Args: []any{domain.EventGap, run}},
-		rq.Stmt{SQL: "DELETE FROM gleipnir_input_parts WHERE run_id = ?", Args: []any{run}},
-		rq.Stmt{SQL: "DELETE FROM gleipnir_results WHERE run_id = ?", Args: []any{run}})
+		rq.Stmt{SQL: "UPDATE gleipnir_events SET type = ?, stream = NULL, in_store = NULL" + of + " AND in_store = 1",
+			Args: []any{domain.EventGap, id, id}},
+		rq.Stmt{SQL: "DELETE FROM gleipnir_input_parts" + of, Args: []any{id, id}},
+		rq.Stmt{SQL: "DELETE FROM gleipnir_results" + of, Args: []any{id, id}})
 	return err
 }
 

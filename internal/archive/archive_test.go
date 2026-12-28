@@ -149,3 +149,25 @@ func TestUnpack_ErrorOfTheReader_ComesBack(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, Unpack(ctx, made(t, file("a", "x")), t.TempDir(), 1000), context.Canceled)
 }
+
+func TestWithout_LeavesOutOneFolder(t *testing.T) {
+	in := made(t, folder("./"), folder("./lines"), file("./lines/a", "x"), file("linesman", "l"), folder("b"), file("b/lines", "c"), symlink("s", "b/lines"), file("lines", "y"))
+	var out bytes.Buffer
+	w := tar.NewWriter(&out)
+	require.NoError(t, Without(t.Context(), in, w, "lines"))
+	require.NoError(t, w.Close())
+	var names []string
+	for r := tar.NewReader(&out); ; {
+		h, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		b, err := io.ReadAll(r)
+		require.NoError(t, err)
+		names = append(names, h.Name+":"+string(b)+h.Linkname)
+	}
+	require.Equal(t, []string{"./:", "linesman:l", "b:", "b/lines:c", "s:b/lines"}, names)
+	var broken *Broken
+	require.ErrorAs(t, Without(t.Context(), bytes.NewReader(bytes.Repeat([]byte("a"), 1024)), tar.NewWriter(io.Discard), "lines"), &broken)
+}
