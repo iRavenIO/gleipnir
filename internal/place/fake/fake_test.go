@@ -3,6 +3,9 @@
 package fake
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/iRavenIO/gleipnir/internal/archive"
 	"github.com/iRavenIO/gleipnir/internal/place"
 )
 
@@ -34,7 +38,51 @@ func start(t *testing.T, command ...string) (place.Work, *said) {
 	s := &said{text: map[string]string{}}
 	w, err := Place{}.Start(t.Context(), place.Job{Run: "run_" + t.Name(), Command: command, Output: s.write})
 	require.NoError(t, err)
+	t.Cleanup(w.Close)
 	return w, s
+}
+
+func collected(t *testing.T, w place.Work, outputs ...string) (names []string, content map[string]string) {
+	t.Helper()
+	w.Wait()
+	content = map[string]string{}
+	require.NoError(t, w.Collect(t.Context(), outputs, func(name string, size int64, r io.ReadSeeker) error {
+		b, err := io.ReadAll(r)
+		require.NoError(t, err)
+		require.Len(t, b, int(size))
+		names, content[name] = append(names, name), string(b)
+		return nil
+	}))
+	return names, content
+}
+
+func TestFake_AFolderGoesIn_TheChangesComeOut(t *testing.T) {
+	from := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(from, "run"), []byte("#!/bin/sh\necho hi > a.txt; echo whole > report; echo x > \"$HOME/own\"\n"), 0o755))
+	var tar bytes.Buffer
+	require.NoError(t, archive.Pack(&tar, from))
+	folder := func(context.Context) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(tar.Bytes())), nil }
+	w, err := Place{}.Start(t.Context(), place.Job{Run: "run_a", Command: []string{"./run"}, Workspace: folder, Output: func(string, []byte) {}})
+	require.NoError(t, err)
+	defer w.Close()
+	names, content := collected(t, w, "report", "none")
+	require.Equal(t, []string{"patch", "report"}, names)
+	require.Equal(t, "whole\n", content["report"])
+	require.Equal(t, 2, strings.Count(content["patch"], "diff --git"))
+	require.Contains(t, content["patch"], "+++ b/a.txt\n@@ -0,0 +1,1 @@\n+hi\n")
+}
+
+func TestFake_BrokenArchive_NamesTheRuleAndLeavesNothing(t *testing.T) {
+	above := t.TempDir()
+	t.Setenv("TMPDIR", above)
+	folder := func(context.Context) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader(strings.Repeat("x", 600))), nil
+	}
+	_, err := Place{}.Start(t.Context(), place.Job{Command: []string{"true"}, Workspace: folder})
+	require.ErrorContains(t, err, "the rule unreadable")
+	left, err := os.ReadDir(above)
+	require.NoError(t, err)
+	require.Empty(t, left)
 }
 
 func TestFake_OutputAndExit(t *testing.T) {
@@ -44,8 +92,11 @@ func TestFake_OutputAndExit(t *testing.T) {
 	lines := strings.Split(s.text[place.Out], "\n")
 	require.Equal(t, []string{"hi", ""}, lines[:2])
 	require.Equal(t, "no\n", s.text[place.Err])
-	require.NoDirExists(t, lines[2])
+	require.DirExists(t, lines[2])
 	w.Kill()
+	w.Close()
+	require.NoDirExists(t, lines[2])
+	require.NoDirExists(t, filepath.Dir(lines[2]))
 
 	w, _ = start(t, "sh", "-c", "kill -TERM $$")
 	require.Equal(t, place.Exit{Signal: "terminated"}, w.Wait())

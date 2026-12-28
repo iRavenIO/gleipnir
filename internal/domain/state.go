@@ -34,3 +34,6 @@ var moves = func() map[move]bool {
 
 // Allowed tells whether a run may go from one state to the other.
 func Allowed(from, to State) bool { return moves[move{from, to}] }
+
+// TakesInputs tells whether a run in the state still takes inputs.
+func TakesInputs(s State) bool { return s == Queued || s == Preparing || s == Waiting }

@@ -6,7 +6,7 @@ The runner of Odin: a closed box on Kubernetes that will take a folder, a progra
 
 | Works | Not built |
 |---|---|
-| Create, list, read and stop a run of one command; its events with the output, up to 1 MiB; a time limit; a cause for every end | The closed box on Kubernetes, folders in and changes out, keys, agents, workflows, the chart |
+| Create, list, read and stop a run of one command; a folder in, the changes out as a patch, and named outputs; its events with the output, up to 64 MiB; a time limit; a cause for every end | The closed box on Kubernetes, keys, agents, workflows, the chart |
 
 ## What it will do
 
@@ -38,9 +38,28 @@ gleipnir follow     # takes runs from the queue and drives them to their end
 
 Each command needs `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_GLEIPNIR_DB_URL` and `ODIN_CACHE_URL`. `follow` also needs `GLEIPNIR_PLACE`, the kind of the place where runs happen. The only kind today is `fake`: it runs a command as an ordinary process of the machine and **closes nothing in**. It is only in a program built with `-tags fakeplace`; every other program refuses to start with it.
 
+`api` and `follow` also need `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL`, and `ODIN_KEYSERVICE_ROLE` or `ODIN_KEYSERVICE_TOKEN_FILE`. With them they read the settings of the installation, which name the object store, and are not ready before.
+
 Optional: `ODIN_HTTP_ADDR` (`:8080`), `ODIN_INTERNAL_ADDR` (`:8081`: `/healthz`, `/readyz`, `/metrics`), `ODIN_TRUSTED_PROXIES` (1), `ODIN_LOG_LEVEL=debug`.
 
 The routes are in [`openapi.yaml`](openapi.yaml). A user with the role `admin` or `owner` may call them, and so may a key with the scopes `gleipnir.run.create`, `.read` and `.control`; a key that acts for a user needs that role of the user too. Each reaches only their own runs. The runs of a key that acts for nobody belong to the key.
+
+## A folder in, the changes out
+
+```sh
+tar -cf folder.tar -C my-folder .
+# POST /gleipnir/v1/runs with "inputs":{"workspace":{"bytes":<size>,"sha256":"<digest>"}} and "outputs":["report.json"]
+# PUT  /gleipnir/v1/runs/<id>/inputs/workspace?position=0    parts of at most 16 MiB, each with its position
+# GET  /gleipnir/v1/runs/<id>/result                         what came out, once the run has ended
+# GET  /gleipnir/v1/runs/<id>/result/patch                   apply it with `git apply`
+```
+
+- The run starts by itself with the last byte. It fails when no part comes for 5 minutes, or when the folder is not whole after an hour.
+- An archive that leads out of its folder, or is larger than 2 GiB unpacked, fails the run. The cause names the rule.
+- The patch leaves out what is named `.git`, and empty folders.
+- A binary file is in the patch with its new content only, so the patch cannot be applied in reverse.
+- Files and results are removed 30 days after the end.
+- Output waits in the memory of `follow` until it is stored: at most 64 MiB for each of the 8 runs that one copy drives.
 
 ## Part of Odin
 

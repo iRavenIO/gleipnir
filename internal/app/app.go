@@ -32,7 +32,10 @@ import (
 	"github.com/iRavenIO/odin/pkg/instance"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/odin/pkg/migrate"
+	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/odin/pkg/rq"
+	"github.com/iRavenIO/odin/pkg/sealer"
+	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/odin/pkg/version"
 )
 
@@ -51,6 +54,10 @@ const (
 	lookEvery  = 500 * time.Millisecond
 	lostAfter  = 30 * time.Second
 	runsAtOnce = 8
+	patience   = 5 * time.Minute
+	inputsIn   = time.Hour
+	outputIn   = 10 * time.Minute
+	resultIn   = 10 * time.Minute
 )
 
 // Services are the run modes of the program.
@@ -66,6 +73,8 @@ var tenantForm = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 type boot struct {
 	name                             instance.Name
 	baseURL, tenant, dbURL, cacheURL string
+	queueURL                         string
+	keyURL, keyRole, keyTokenFile    string
 	placeKind                        string
 	httpAddr, internalAddr           string
 	proxies                          int
@@ -73,11 +82,17 @@ type boot struct {
 }
 
 func readBoot(get func(string) string, command string) (boot, error) {
-	b := boot{httpAddr: ":8080", internalAddr: ":8081", proxies: 1, debug: get("ODIN_LOG_LEVEL") == "debug"}
+	b := boot{keyTokenFile: get("ODIN_KEYSERVICE_TOKEN_FILE"), httpAddr: ":8080", internalAddr: ":8081", proxies: 1, debug: get("ODIN_LOG_LEVEL") == "debug"}
 	var name string
 	needed := map[string]*string{
 		"ODIN_NAME": &name, "ODIN_BASE_URL": &b.baseURL, "ODIN_TENANT_ID": &b.tenant,
 		"ODIN_GLEIPNIR_DB_URL": &b.dbURL, "ODIN_CACHE_URL": &b.cacheURL,
+	}
+	if command != Migrate {
+		needed["ODIN_QUEUE_URL"], needed["ODIN_KEYSERVICE_URL"] = &b.queueURL, &b.keyURL
+		if b.keyTokenFile == "" {
+			needed["ODIN_KEYSERVICE_ROLE"] = &b.keyRole
+		}
 	}
 	if command == serviceFollow {
 		needed["GLEIPNIR_PLACE"] = &b.placeKind
@@ -117,11 +132,14 @@ func readBoot(get func(string) string, command string) (boot, error) {
 
 type program struct {
 	boot
-	service string
-	db      *rq.DB
-	cache   cache.Client
-	install *install.Reader
-	place   place.Place
+	service  string
+	db       *rq.DB
+	cache    cache.Client
+	queue    *queue.Conn
+	settings *settings.Set
+	files    *objects
+	install  *install.Reader
+	place    place.Place
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -133,10 +151,31 @@ func (p *program) open() (err error) {
 		return err
 	}
 	p.install = install.NewReader(p.cache, clock.System{})
+	if p.service == Migrate {
+		return nil
+	}
+	// The user in the address chooses the installation's account.
+	if p.queue, err = queue.Open(p.queueURL, p.tenant); err != nil {
+		return err
+	}
+	var keys *sealer.Sealer
+	if p.keyTokenFile != "" {
+		keys, err = sealer.OpenWithTokenFile(p.keyURL, p.keyTokenFile, p.name)
+	} else {
+		keys, err = sealer.Open(p.keyURL, p.keyRole, p.name)
+	}
+	if err != nil {
+		return err
+	}
+	p.settings = root.Settings().OpenWith(keys)
+	p.files = &objects{settings: p.settings, tenant: p.tenant}
 	return nil
 }
 
 func (p *program) close() {
+	if p.queue != nil {
+		p.queue.Close()
+	}
 	if p.cache != nil {
 		_ = p.cache.Close()
 	}
@@ -180,7 +219,7 @@ func Run(ctx context.Context, command string) error {
 func (p *program) ready(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, checkEvery)
 	defer cancel()
-	if p.cache.Ping(ctx) != nil {
+	if !p.settings.Ready() || p.cache.Ping(ctx) != nil {
 		return false
 	}
 	behind, err := migrate.Behind(ctx, p.db, product, root.Migrations)
@@ -200,15 +239,29 @@ func (p *program) router() *authz.Router {
 		Verifier:     credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{}),
 	})
 	if p.service == serviceAPI {
-		(&api.Handlers{Store: p.store()}).Routes(rt)
+		(&api.Handlers{Store: p.store(), Files: p.files}).Routes(rt)
 	}
 	return rt
 }
 
 func (p *program) follower(id string) *follow.Follower {
-	return &follow.Follower{ID: id, Store: p.store(), Place: p.place,
+	return &follow.Follower{ID: id, Store: p.store(), Place: p.place, Files: p.files,
 		Row:    store.Place{Kind: p.placeKind, Name: p.placeKind, DefaultLevel: domain.LevelNormal},
-		AtOnce: runsAtOnce, Every: lookEvery, Lost: lostAfter}
+		AtOnce: runsAtOnce, Every: lookEvery, Lost: lostAfter, Patience: patience, InputsIn: inputsIn, OutputIn: outputIn, ResultIn: resultIn}
+}
+
+// until waits for ready and tells whether it came before ctx ended.
+func until(ctx context.Context, every time.Duration, ready func() bool) bool {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for !ready() {
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return ctx.Err() == nil
 }
 
 // health adds the two health routes to the internal port.
@@ -237,6 +290,10 @@ func (p *program) serve(ctx context.Context) error {
 		stopBackground()
 		work.Wait()
 	}()
+	// Also declares the settings to Odin.
+	if err := p.settings.Start(background, p.cache, p.queue); err != nil {
+		return err
+	}
 	id := ids.New("cpy")
 	var ready, stopping atomic.Bool
 	up := func() bool { return ready.Load() && !stopping.Load() }
@@ -283,7 +340,12 @@ func (p *program) serve(ctx context.Context) error {
 	}
 	if p.service == serviceFollow {
 		// It answers nobody, so it stops at once when it is told to.
-		work.Go(func() { p.follower(id).Run(following) })
+		work.Go(func() {
+			// Before the settings are read there is no object store, and a run that needs it would fail.
+			if until(following, lookEvery, p.settings.Ready) {
+				p.follower(id).Run(following)
+			}
+		})
 	}
 
 	tick := time.NewTicker(checkEvery)

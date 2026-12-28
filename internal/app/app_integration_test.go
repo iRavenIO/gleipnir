@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -22,17 +23,20 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/gleipnir/internal/apitest"
+	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/odin/pkg/cache"
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/instance"
 	"github.com/iRavenIO/odin/pkg/rq"
+	"github.com/iRavenIO/odin/pkg/sealer"
 	"github.com/iRavenIO/odin/pkg/testkit"
 )
 
 const tables = `SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'gleipnir\_%' ESCAPE '\' ORDER BY name`
 
 type setup struct {
+	stack   *testkit.Env
 	t       *testing.T
 	db      *rq.DB
 	issuer  *testkit.Issuer
@@ -45,7 +49,7 @@ type setup struct {
 func prepare(t *testing.T) *setup {
 	t.Helper()
 	stack := testkit.Stack(t)
-	s := &setup{t: t, db: stack.DB()}
+	s := &setup{t: t, stack: stack, db: stack.DB()}
 	if found := s.read(tables); len(found) != 0 {
 		t.Skipf("NOT RUN: the stack already holds %d tables of Gleipnir", len(found))
 	}
@@ -67,14 +71,22 @@ func prepare(t *testing.T) *setup {
 	}
 	s.env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "ODIN_NAME=" + name, "ODIN_BASE_URL=" + s.issuer.Base,
 		"ODIN_TENANT_ID=" + s.issuer.Tenant, "ODIN_GLEIPNIR_DB_URL=" + stack.Var("ODIN_ODIN_DB_URL"),
-		"ODIN_CACHE_URL=" + stack.Var("ODIN_CACHE_URL"), "GLEIPNIR_PLACE=fake"}
+		"ODIN_CACHE_URL=" + stack.Var("ODIN_CACHE_URL"), "GLEIPNIR_PLACE=fake",
+		"ODIN_QUEUE_URL=" + stack.Var("ODIN_QUEUE_URL"), "ODIN_KEYSERVICE_URL=" + stack.Var("ODIN_KEYSERVICE_URL"),
+		"ODIN_KEYSERVICE_TOKEN_FILE=" + stack.KeyServiceTokenFile()}
+	s.settings(store)
 	return s
 }
 
 // installed writes the entry of an installation that is set up, and puts back what was there.
 func installed(t *testing.T, store cache.Client) {
 	t.Helper()
-	ctx, key := context.Background(), cache.Key("odin", "install")
+	entry(t, store, cache.Key("odin", "install"), `{"v":1,"state":"installed"}`)
+}
+
+func entry(t *testing.T, store cache.Client, key, value string) {
+	t.Helper()
+	ctx := context.Background()
 	was, found, err := store.Get(ctx, key)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -84,7 +96,29 @@ func installed(t *testing.T, store cache.Client) {
 			require.NoError(t, store.Del(ctx, key))
 		}
 	})
-	require.NoError(t, store.Set(ctx, key, `{"v":1,"state":"installed"}`, 0))
+	require.NoError(t, store.Set(ctx, key, value, 0))
+}
+
+// settings writes the entry that names the object store of the stack, as Odin does, and empties it after the test.
+func (s *setup) settings(store cache.Client) {
+	s.t.Helper()
+	stack := s.stack
+	stack.Tenant = s.issuer.Tenant
+	key, err := sealer.OpenWithTokenFile(stack.Var("ODIN_KEYSERVICE_URL"), stack.KeyServiceTokenFile(), stack.Name())
+	require.NoError(s.t, err)
+	secret, err := key.Seal(s.t.Context(), "odin-gleipnir-settings", []byte(stack.Var("DEV_OBJECT_STORE_SECRET_KEY")), "settings/"+objectStore+"secret_key")
+	require.NoError(s.t, err)
+	values := map[string]any{}
+	for name, v := range map[string]any{"endpoint": stack.Var("DEV_OBJECT_STORE_ENDPOINT"), "region": stack.Var("DEV_OBJECT_STORE_REGION"),
+		"bucket": stack.Var("DEV_OBJECT_STORE_BUCKET"), "access_key": stack.Var("DEV_OBJECT_STORE_ACCESS_KEY"),
+		"secret_key": map[string]any{"sealed": secret}, "path_style": true, "conditional_writes": true} {
+		values[objectStore+name] = map[string]any{"value": v, "version": 1}
+	}
+	raw, err := json.Marshal(map[string]any{"v": 1, "values": values})
+	require.NoError(s.t, err)
+	entry(s.t, store, cache.Key("odin", "settings", product), string(raw))
+	objects := stack.Blob(product)
+	s.t.Cleanup(func() { require.NoError(s.t, files.RemoveAll(context.Background(), objects, "")) })
 }
 
 func (s *setup) read(sql string) (out []string) {
@@ -158,23 +192,34 @@ func (v *service) stop(t *testing.T) {
 	require.NoError(t, v.cmd.Wait(), "%s%s", v.log.String(), v.faults.String())
 }
 
+// call sends a request, and sends it again when there were too many.
 func (s *setup) call(token, method, path, key, body string) (int, map[string]any) {
 	s.t.Helper()
-	r, err := http.NewRequestWithContext(s.t.Context(), method, s.url+path, strings.NewReader(body))
-	require.NoError(s.t, err)
-	r.Header.Set("Authorization", "Bearer "+token)
-	if key != "" {
-		r.Header.Set("Idempotency-Key", key)
-	}
-	res, err := http.DefaultClient.Do(r)
-	require.NoError(s.t, err)
-	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(res.Body)
-	require.NoError(s.t, err)
-	apitest.Answer(s.t, method, path, res.StatusCode, raw)
+	status, raw := s.raw(token, method, path, key, body)
 	var out map[string]any
 	require.NoError(s.t, json.Unmarshal(raw, &out), string(raw))
-	return res.StatusCode, out
+	return status, out
+}
+
+func (s *setup) raw(token, method, path, key, body string) (int, []byte) {
+	s.t.Helper()
+	for {
+		r, err := http.NewRequestWithContext(s.t.Context(), method, s.url+path, strings.NewReader(body))
+		require.NoError(s.t, err)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if key != "" {
+			r.Header.Set("Idempotency-Key", key)
+		}
+		res, err := http.DefaultClient.Do(r)
+		require.NoError(s.t, err)
+		raw, err := io.ReadAll(res.Body)
+		require.NoError(s.t, errors.Join(err, res.Body.Close()))
+		apitest.Answer(s.t, method, path, res.StatusCode, raw)
+		if res.StatusCode != http.StatusTooManyRequests {
+			return res.StatusCode, raw
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 const runs = "/gleipnir/v1/runs"
@@ -189,9 +234,14 @@ func body(t *testing.T, seconds int, script string) string {
 
 func (s *setup) create(token string, seconds int, script string) string {
 	s.t.Helper()
+	return s.send(token, body(s.t, seconds, script))
+}
+
+func (s *setup) send(token, request string) string {
+	s.t.Helper()
 	// The place is made by the first look of follow, which the first create may precede.
 	for {
-		status, out := s.call(token, "POST", runs, ids.New("idk"), body(s.t, seconds, script))
+		status, out := s.call(token, "POST", runs, ids.New("idk"), request)
 		if status == 201 {
 			return out["id"].(string)
 		}
@@ -205,10 +255,6 @@ func (s *setup) until(token, id string, states ...string) map[string]any {
 	s.t.Helper()
 	for {
 		status, out := s.call(token, "GET", runs+"/"+id, "", "")
-		if status == 429 {
-			time.Sleep(time.Second)
-			continue
-		}
 		require.Equal(s.t, 200, status)
 		if slices.Contains(states, out["state"].(string)) {
 			return out
@@ -248,7 +294,7 @@ func TestMigrate_TwiceIsSame(t *testing.T) {
 	s := prepare(t)
 	s.migrate()
 	first := s.read(tables)
-	require.Len(t, first, 5)
+	require.Len(t, first, 7)
 	s.migrate()
 	require.Equal(t, first, s.read(tables))
 }

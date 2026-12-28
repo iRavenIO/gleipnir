@@ -16,7 +16,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iRavenIO/gleipnir/internal/archive"
+	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/place"
+	"github.com/iRavenIO/gleipnir/internal/result"
 )
 
 const (
@@ -31,6 +34,8 @@ type Place struct{}
 type work struct {
 	cmd  *exec.Cmd
 	run  string
+	dir  string
+	base *result.Base
 	exit place.Exit
 	done chan struct{}
 
@@ -38,15 +43,56 @@ type work struct {
 	reaped bool
 }
 
-// Start runs the command. It gets nothing of this program's own environment.
-func (Place) Start(_ context.Context, job place.Job) (place.Work, error) {
+// The folders of a run: the one the command works in, its home, and what was there before it.
+const (
+	workspace = "workspace"
+	home      = "home"
+	before    = "before"
+)
+
+// prepare makes the folders of a run and unpacks its archive.
+func prepare(ctx context.Context, job place.Job) (_ string, _ *result.Base, err error) {
+	noRoom := errors.New("there is no room for its folder")
 	dir, err := os.MkdirTemp("", "gleipnir-")
 	if err != nil {
-		return nil, errors.New("there is no room for its folder")
+		return "", nil, noRoom
+	}
+	defer func() {
+		if err != nil {
+			remove(dir)
+		}
+	}()
+	for _, name := range []string{workspace, home, before} {
+		if os.Mkdir(filepath.Join(dir, name), 0o700) != nil {
+			return "", nil, noRoom
+		}
+	}
+	if job.Workspace != nil {
+		r, err := job.Workspace(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		defer func() { _ = r.Close() }()
+		if err := archive.Unpack(ctx, r, filepath.Join(dir, workspace), domain.MostFolder); err != nil {
+			return "", nil, err
+		}
+	}
+	base, err := result.Keep(ctx, filepath.Join(dir, workspace), filepath.Join(dir, before))
+	if err != nil {
+		return "", nil, noRoom
+	}
+	return dir, base, nil
+}
+
+// Start runs the command. It gets nothing of this program's own environment.
+func (Place) Start(ctx context.Context, job place.Job) (place.Work, error) {
+	dir, base, err := prepare(ctx, job)
+	if err != nil {
+		return nil, err
 	}
 	cmd := exec.Command(job.Command[0], job.Command[1:]...)
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + dir, marker + "=" + job.Run}
+	cmd.Dir = filepath.Join(dir, workspace)
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + filepath.Join(dir, home), marker + "=" + job.Run}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var readers, writers []*os.File
 	closeAll := func(files []*os.File) {
@@ -58,7 +104,7 @@ func (Place) Start(_ context.Context, job place.Job) (place.Work, error) {
 		r, w, err := os.Pipe()
 		if err != nil {
 			closeAll(append(readers, writers...))
-			_ = os.RemoveAll(dir)
+			remove(dir)
 			return nil, errors.New("its output cannot be read")
 		}
 		readers, writers = append(readers, r), append(writers, w)
@@ -68,10 +114,10 @@ func (Place) Start(_ context.Context, job place.Job) (place.Work, error) {
 	closeAll(writers)
 	if err != nil {
 		closeAll(readers)
-		_ = os.RemoveAll(dir)
+		remove(dir)
 		return nil, reason(job.Command[0], err)
 	}
-	w := &work{cmd: cmd, run: job.Run, done: make(chan struct{})}
+	w := &work{cmd: cmd, run: job.Run, dir: dir, base: base, done: make(chan struct{})}
 	var reading sync.WaitGroup
 	for i, stream := range []string{place.Out, place.Err} {
 		reading.Go(func() { read(readers[i], stream, job.Output) })
@@ -93,7 +139,6 @@ func (Place) Start(_ context.Context, job place.Job) (place.Work, error) {
 		reading.Wait()
 		late.Stop()
 		closeAll(readers)
-		remove(dir)
 	}()
 	return w, nil
 }
@@ -148,4 +193,45 @@ func (w *work) Kill() {
 func (w *work) Wait() place.Exit {
 	<-w.done
 	return w.exit
+}
+
+// Collect writes the patch beside the folder of the command first, since its size must be known.
+func (w *work) Collect(ctx context.Context, outputs []string, keep func(string, int64, io.ReadSeeker) error) error {
+	dir := filepath.Join(w.dir, workspace)
+	patch, err := os.Create(filepath.Join(w.dir, "patch"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = patch.Close() }()
+	if err := w.base.Patch(ctx, patch, dir, domain.MostFolder); err != nil {
+		return err
+	}
+	size, err := patch.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	if _, err := patch.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := keep(domain.PatchPart, size, patch); err != nil {
+		return err
+	}
+	for _, name := range outputs {
+		f, size, err := result.Output(dir, name)
+		if err != nil {
+			return err
+		}
+		if f == nil {
+			continue
+		}
+		if err := errors.Join(keep(name, size, f), f.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *work) Close() {
+	<-w.done
+	remove(w.dir)
 }

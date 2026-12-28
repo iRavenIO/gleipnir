@@ -1,8 +1,10 @@
 package follow
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/files"
+	"github.com/iRavenIO/gleipnir/internal/filestest"
 	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/rqtest"
 	"github.com/iRavenIO/gleipnir/internal/store"
@@ -20,11 +24,15 @@ import (
 	"github.com/iRavenIO/odin/pkg/ids"
 )
 
-// stand is a place whose command is a word: `exit N`, `say N`, `mix N`, `hold`, `sleep` or `none`.
+// stand is a place whose command is a word: `exit N`, `say N`, `mix N`, `hold`, `sleep` or `none`. The result of a run is
+// the archive that went in as the patch, and each output with its name as the content.
 type stand struct {
 	mu     sync.Mutex
 	starts map[string]int
 	killed int
+	// open counts the works that were not closed, and refuse is the answer of Collect.
+	open   int
+	refuse error
 	free   chan struct{}
 }
 
@@ -33,13 +41,24 @@ type standWork struct {
 	once sync.Once
 	done chan struct{}
 	exit place.Exit
+	in   []byte
 }
 
-func (s *stand) Start(_ context.Context, j place.Job) (place.Work, error) {
+func (s *stand) Start(ctx context.Context, j place.Job) (place.Work, error) {
 	s.mu.Lock()
 	s.starts[j.Run]++
+	s.open++
 	s.mu.Unlock()
 	w := &standWork{s: s, done: make(chan struct{})}
+	if j.Workspace != nil {
+		r, err := j.Workspace(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if w.in, err = io.ReadAll(r); err != nil {
+			return nil, err
+		}
+	}
 	n := 0
 	if len(j.Command) > 1 {
 		n, _ = strconv.Atoi(j.Command[1])
@@ -76,24 +95,45 @@ func (w *standWork) Kill() {
 
 func (w *standWork) Wait() place.Exit { <-w.done; return w.exit }
 
+func (w *standWork) Collect(_ context.Context, outputs []string, keep func(string, int64, io.ReadSeeker) error) error {
+	if w.s.refuse != nil {
+		return w.s.refuse
+	}
+	err := keep(domain.PatchPart, int64(len(w.in)), bytes.NewReader(w.in))
+	for _, name := range outputs {
+		if name == "huge" {
+			return errors.Join(err, keep(name, domain.MostOutputs+1, nil))
+		}
+		err = errors.Join(err, keep(name, int64(len(name)), strings.NewReader(name)))
+	}
+	return err
+}
+
+func (w *standWork) Close() {
+	w.s.mu.Lock()
+	defer w.s.mu.Unlock()
+	w.s.open--
+}
+
 type bench struct {
 	t      *testing.T
 	store  *store.Store
 	server *rqtest.Server
 	place  *stand
+	files  *filestest.Store
 }
 
 func open(t *testing.T) *bench {
 	t.Helper()
 	db, server := rqtest.Open(t)
-	b := &bench{t: t, server: server, place: &stand{starts: map[string]int{}, free: make(chan struct{})}, store: &store.Store{DB: db, Tenant: "tnt_a", Clock: clock.System{}}}
+	b := &bench{t: t, server: server, files: &filestest.Store{}, place: &stand{starts: map[string]int{}, free: make(chan struct{})}, store: &store.Store{DB: db, Tenant: "tnt_a", Clock: clock.System{}}}
 	require.NoError(t, b.store.EnsurePlace(t.Context(), store.Place{Kind: "test", Name: "test", DefaultLevel: "normal"}))
 	return b
 }
 
 func (b *bench) follower(id string) *Follower {
-	return &Follower{ID: id, Store: b.store, Place: b.place, Row: store.Place{Kind: "test", Name: "test", DefaultLevel: "normal"}, AtOnce: 4,
-		Every: 5 * time.Millisecond, Lost: time.Minute}
+	return &Follower{ID: id, Store: b.store, Place: b.place, Files: b.files, Row: store.Place{Kind: "test", Name: "test", DefaultLevel: "normal"}, AtOnce: 4,
+		Every: 5 * time.Millisecond, Lost: time.Minute, Patience: time.Minute, InputsIn: time.Hour, OutputIn: time.Hour, ResultIn: time.Hour}
 }
 
 // run lets followers work until the test or stop ends them.
@@ -108,11 +148,19 @@ func (b *bench) run(f *Follower) (stop func()) {
 
 func (b *bench) queue(seconds int64, command ...string) string {
 	b.t.Helper()
+	return b.create(domain.Run{Command: command, Limits: domain.Limits{TimeSeconds: seconds}})
+}
+
+func (b *bench) create(r domain.Run) string {
+	b.t.Helper()
 	at, err := b.store.Place(b.t.Context(), "")
 	require.NoError(b.t, err)
 	id := ids.New("run")
-	_, err = b.store.Create(b.t.Context(), domain.Run{ID: id, Owner: "usr_a", Kind: "command", Level: "normal", Image: "standard", Command: command,
-		Limits: domain.Limits{TimeSeconds: seconds}, Place: at.ID}, id, "")
+	r.ID, r.Owner, r.Kind, r.Level, r.Image, r.Place = id, "usr_a", "command", "normal", "standard", at.ID
+	if r.Limits.TimeSeconds == 0 {
+		r.Limits.TimeSeconds = 3600
+	}
+	_, err = b.store.Create(b.t.Context(), r, id, "")
 	require.NoError(b.t, err)
 	return id
 }
@@ -249,7 +297,7 @@ func TestFollow_RunsOfALostFollower_GetAnEnd(t *testing.T) {
 func TestDrive_ARunOnItsWay_IsNotSentAgain(t *testing.T) {
 	b := open(t)
 	f := b.follower("cpy_a")
-	f.mine = map[string]context.CancelCauseFunc{}
+	f.mine = map[string]*trip{}
 	id := b.queue(60, "exit", "0")
 	r, err := b.store.Run(t.Context(), "usr_a", id)
 	require.NoError(t, err)
@@ -273,13 +321,24 @@ func TestFollow_OutputOverTheBound_LeavesAGap(t *testing.T) {
 	require.Equal(t, domain.Completed, end)
 	events, err := b.store.Events(t.Context(), id, 0, 200)
 	require.NoError(t, err)
-	var said, gap int64
+	var said, blocks, gap int64
 	for _, e := range events {
+		switch {
+		case e.InStore:
+			require.Empty(t, e.Data)
+			r, err := b.files.Get(t.Context(), files.Output(id, e.Position))
+			require.NoError(t, err)
+			data, err := io.ReadAll(r)
+			require.NoError(t, err)
+			require.Len(t, data, int(e.Bytes))
+			blocks += e.Bytes
+		case e.Type == domain.EventGap:
+			gap += e.Bytes
+		}
 		said += int64(len(e.Data))
-		gap += e.Bytes
-		require.LessOrEqual(t, len(e.Data), piece)
 	}
-	require.EqualValues(t, keep, said)
+	require.EqualValues(t, inStore, said)
+	require.EqualValues(t, keep-inStore, blocks)
 	require.EqualValues(t, 5, gap)
 }
 
@@ -305,29 +364,42 @@ func TestSign_WithoutAnother_TheRunsEnd(t *testing.T) {
 	f := b.follower("cpy_a")
 	f.Lost = 300 * time.Millisecond
 	ctx, cancel := context.WithCancelCause(t.Context())
-	f.mine = map[string]context.CancelCauseFunc{"run_a": cancel}
+	f.mine = map[string]*trip{"run_a": {cancel: cancel, leave: func() {}}}
 	require.NoError(t, f.sign(t.Context()))
 	<-ctx.Done()
 	require.ErrorIs(t, context.Cause(ctx), errGone)
 }
 
-func TestOutput_ManySmallPieces_AreBounded(t *testing.T) {
-	o := &output{now: func() int64 { return 1 }}
-	for i := range pieces + 7 {
+func TestOutput_ManySmallPieces_AreKeptInBlocks(t *testing.T) {
+	now := int64(1)
+	o := &output{now: func() int64 { return now }}
+	for i := range pieces + 1000 {
 		o.write([]string{place.Out, place.Err}[i%2], []byte("ab"))
 	}
-	waiting := o.take()
-	require.Len(t, waiting, pieces)
-	require.EqualValues(t, 14, o.gap()[0].Bytes)
+	waiting := o.take(false)
+	require.Len(t, waiting, pieces+2)
+	require.Equal(t, strings.Repeat("ab", 500), string(waiting[pieces].Data))
+	require.True(t, waiting[pieces+1].InStore)
+	require.Empty(t, o.gap())
 	writes := 0
 	for ; len(waiting) > 0; writes++ {
 		waiting = waiting[len(oneWrite(waiting)):]
 	}
-	require.Equal(t, pieces/writeEvents, writes)
+	require.Equal(t, pieces/writeEvents+1, writes)
+
+	// A block waits until it is full or old, or until the end.
+	o.write(place.Out, []byte("a"))
+	require.Empty(t, o.take(false))
+	now += blockWait.Milliseconds()
+	require.Len(t, o.take(false), 1)
+	o.write(place.Out, []byte("a"))
+	require.Len(t, o.take(true), 1)
+	o.write(place.Out, make([]byte, block+1))
+	require.Len(t, o.take(false), 2)
 
 	o = &output{now: func() int64 { return 1 }}
-	o.write(place.Out, make([]byte, keep))
-	first := oneWrite(o.take())
+	o.write(place.Out, make([]byte, inStore))
+	first := oneWrite(o.take(false))
 	require.Len(t, first, writeBytes/piece)
 }
 

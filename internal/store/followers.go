@@ -24,9 +24,13 @@ func (s *Store) Seen(ctx context.Context, follower string) error {
 
 const ofKind = " AND place IN (SELECT id FROM gleipnir_places WHERE kind = ?)"
 
-// InQueue lists the oldest queued runs of the places of a kind.
-func (s *Store) InQueue(ctx context.Context, kind string, limit int) ([]domain.Run, error) {
-	return s.runs(ctx, rq.Weak, " WHERE tenant_id = ? AND state = ?"+ofKind+" ORDER BY created_at, id LIMIT ?",
+// InQueue lists the oldest queued runs of the places of a kind, those that wait for inputs only if withInputs is set.
+func (s *Store) InQueue(ctx context.Context, kind string, withInputs bool, limit int) ([]domain.Run, error) {
+	without := ""
+	if !withInputs {
+		without = " AND inputs = '{}'"
+	}
+	return s.runs(ctx, rq.Weak, " WHERE tenant_id = ? AND state = ?"+without+ofKind+" ORDER BY created_at, id LIMIT ?",
 		s.Tenant, string(domain.Queued), kind, limit)
 }
 
