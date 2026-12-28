@@ -1,0 +1,16 @@
+#!/bin/sh
+# plan --scenario <name or all>
+# scenarios.txt has one scenario in each line: its name, its exit status and how many seconds it takes.
+set -eu
+[ "$1" = --scenario ]
+between=
+{
+  printf '{"lines":['
+  while read -r name status seconds; do
+    if [ "$2" = all ] || [ "$2" = "$name" ]; then
+      printf '%s{"name":"%s","command":["line","%s","%s","%s"]}' "$between" "$name" "$name" "$status" "$seconds"
+      between=,
+    fi
+  done < scenarios.txt
+  printf ']}\n'
+} > plan.json

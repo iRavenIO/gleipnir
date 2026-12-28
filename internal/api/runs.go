@@ -28,28 +28,33 @@ func fault(err error) error {
 	return err
 }
 
+// request reads the body of a create into in, and gives its idempotency key and the hash of what it asks for.
+func request(r *http.Request, in any) (key, hash string, err error) {
+	key = r.Header.Get("Idempotency-Key")
+	if !domain.ValidKey(key) {
+		return "", "", httpx.Invalid("Idempotency-Key")
+	}
+	if err := httpx.Decode(r, in, httpx.MaxBody); err != nil {
+		return "", "", err
+	}
+	same, err := json.Marshal(in)
+	sum := sha256.Sum256(same)
+	return key, hex.EncodeToString(sum[:]), err
+}
+
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 	owner, err := owner(r, MayCreate)
 	if err != nil {
 		return err
 	}
-	key := r.Header.Get("Idempotency-Key")
-	if !domain.ValidKey(key) {
-		return httpx.Invalid("Idempotency-Key")
-	}
 	in := domain.Request{Limits: domain.Limits{TimeSeconds: domain.DefaultTime}}
-	if err := httpx.Decode(r, &in, httpx.MaxBody); err != nil {
+	key, hash, err := request(r, &in)
+	if err != nil {
 		return err
 	}
 	if field := in.Check(); field != "" {
 		return httpx.Invalid(field)
 	}
-	same, err := json.Marshal(in)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(same)
-	hash := hex.EncodeToString(sum[:])
 	// A repeat gets its run also when the places have changed since.
 	first, err := h.Store.ByKey(r.Context(), owner, key, hash)
 	if err != nil {

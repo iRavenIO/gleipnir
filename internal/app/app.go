@@ -21,6 +21,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/follow"
 	"github.com/iRavenIO/gleipnir/internal/place"
+	"github.com/iRavenIO/gleipnir/internal/sets"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/cache"
@@ -140,6 +141,7 @@ type program struct {
 	files    *objects
 	install  *install.Reader
 	place    place.Place
+	adapters []string
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -190,7 +192,7 @@ func Run(ctx context.Context, command string) error {
 	logx.Setup(os.Stdout, logx.Word(command), b.debug)
 	p := &program{boot: b, service: command}
 	if command == serviceFollow {
-		if p.place, err = openPlace(b.placeKind); err != nil {
+		if p.place, p.adapters, err = openPlace(b.placeKind); err != nil {
 			return err
 		}
 	}
@@ -246,7 +248,7 @@ func (p *program) router() *authz.Router {
 
 func (p *program) follower(id string) *follow.Follower {
 	return &follow.Follower{ID: id, Store: p.store(), Place: p.place, Files: p.files,
-		Row:    store.Place{Kind: p.placeKind, Name: p.placeKind, DefaultLevel: domain.LevelNormal},
+		Row:    store.Place{Kind: p.placeKind, Name: p.placeKind, DefaultLevel: domain.LevelNormal, Adapters: p.adapters},
 		AtOnce: runsAtOnce, Every: lookEvery, Lost: lostAfter, Patience: patience, InputsIn: inputsIn, OutputIn: outputIn, ResultIn: resultIn}
 }
 
@@ -343,6 +345,9 @@ func (p *program) serve(ctx context.Context) error {
 		work.Go(func() {
 			// Before the settings are read there is no object store, and a run that needs it would fail.
 			if until(following, lookEvery, p.settings.Ready) {
+				work.Go(func() {
+					(&sets.Keeper{Store: p.store(), Files: p.files, Every: lookEvery, Patience: patience, InputsIn: inputsIn}).Run(following)
+				})
 				p.follower(id).Run(following)
 			}
 		})

@@ -7,7 +7,6 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"hash"
 	"io"
 	"time"
@@ -52,7 +51,7 @@ func (t *trip) await(ctx context.Context) bool {
 				continue
 			}
 			if time.Since(last) > f.Patience || time.Since(began) > f.InputsIn {
-				_ = t.finish(ctx, domain.Failed, fmt.Sprintf("The folder did not arrive in time: %d of %d bytes came.", have, declared))
+				_ = t.finish(ctx, domain.Failed, domain.NotArrived(have, declared))
 				return false
 			}
 		}
@@ -258,7 +257,7 @@ func (d during) Read(p []byte) (int, error) {
 	return d.r.Read(p)
 }
 
-// clean removes the files of runs that ended long ago, until ctx ends. Copies that do so at once do no harm.
+// clean removes the files of runs and sets that ended long ago, until ctx ends. Copies that do so at once do no harm.
 func (f *Follower) clean(ctx context.Context) {
 	t := time.NewTicker(cleanEvery)
 	defer t.Stop()
@@ -275,15 +274,15 @@ func (f *Follower) clean(ctx context.Context) {
 
 func (f *Follower) cleanOnce(ctx context.Context) error {
 	for {
-		runs, err := f.Store.WithOldFiles(ctx, cleanAt)
-		if err != nil || len(runs) == 0 {
+		old, err := f.Store.WithOldFiles(ctx, cleanAt)
+		if err != nil || len(old) == 0 {
 			return err
 		}
-		for _, id := range runs {
+		for _, id := range old {
 			if err := f.Store.ForgetFiles(ctx, id); err != nil {
 				return err
 			}
-			if err := files.RemoveAll(ctx, f.Files, files.Run(id)); err != nil {
+			if err := files.RemoveAll(ctx, f.Files, files.Of(id)); err != nil {
 				return err
 			}
 			if err := f.Store.FilesRemoved(ctx, id); err != nil {

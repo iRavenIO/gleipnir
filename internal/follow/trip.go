@@ -29,6 +29,8 @@ type trip struct {
 	cancel context.CancelCauseFunc
 	here   context.Context
 	leave  context.CancelFunc
+	// exit is the status of a command that ended by itself.
+	exit *int64
 	// slot says that the run has one of the slots of the copy; the lock of f guards it.
 	slot bool
 }
@@ -58,7 +60,7 @@ func (f *Follower) follow(ctx context.Context, t *trip) {
 		return
 	}
 	out := &output{now: func() int64 { return f.Store.Clock.Now().UnixMilli() }}
-	job := place.Job{Run: t.run.ID, Command: t.run.Command, Output: out.write}
+	job := place.Job{Run: t.run.ID, Image: t.run.Image, Command: t.run.Command, Output: out.write}
 	if t.run.Inputs.Workspace != nil {
 		job.Workspace = t.workspace
 	}
@@ -140,6 +142,10 @@ func (t *trip) watch(ctx context.Context, work place.Work, out *output) {
 		return
 	}
 	lost := ""
+	if exit.Signal == "" && why == nil {
+		status := int64(exit.Status)
+		t.exit = &status
+	}
 	switch err := t.collect(work, why); {
 	case err == nil:
 	case errors.Is(err, result.ErrTooLarge):
@@ -221,7 +227,7 @@ func (t *trip) finish(ctx context.Context, end domain.State, cause string) error
 }
 
 func (t *trip) move(ctx context.Context, to domain.State, cause string) error {
-	m := store.Move{Run: t.run.ID, From: t.state, To: to, Follower: t.f.ID, Next: t.f.ID, Cause: cause, Position: t.position + 1}
+	m := store.Move{Run: t.run.ID, From: t.state, To: to, Follower: t.f.ID, Next: t.f.ID, Cause: cause, ExitStatus: t.exit, Position: t.position + 1}
 	err := t.write(ctx, func(ctx context.Context) error { return t.f.Store.Move(ctx, m) })
 	if err == nil {
 		t.state, t.position = to, t.position+1
