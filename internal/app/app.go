@@ -20,6 +20,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/api"
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/follow"
+	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/sets"
 	"github.com/iRavenIO/gleipnir/internal/store"
@@ -52,6 +53,8 @@ const (
 	drainFor   = 5 * time.Second
 	finishIn   = 25 * time.Second
 
+	membersEvery = 30 * time.Second
+
 	lookEvery  = 500 * time.Millisecond
 	lostAfter  = 30 * time.Second
 	runsAtOnce = 8
@@ -77,6 +80,7 @@ type boot struct {
 	queueURL                         string
 	keyURL, keyRole, keyTokenFile    string
 	placeKind                        string
+	trust                            *members.Trust
 	httpAddr, internalAddr           string
 	proxies                          int
 	debug                            bool
@@ -127,6 +131,14 @@ func readBoot(get func(string) string, command string) (boot, error) {
 			return b, errors.New("ODIN_TRUSTED_PROXIES is not a count")
 		}
 		b.proxies = n
+	}
+	if v := get("GLEIPNIR_TRUST_FILE"); v != "" && command != Migrate {
+		if b.trust, err = members.ReadTrust(v); err != nil {
+			return b, fmt.Errorf("GLEIPNIR_TRUST_FILE: %w", err)
+		}
+		if b.trust.Installation != b.tenant {
+			return b, errors.New("GLEIPNIR_TRUST_FILE is that of another installation")
+		}
 	}
 	return b, nil
 }
@@ -232,6 +244,14 @@ func (p *program) store() *store.Store {
 	return &store.Store{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
 }
 
+// directory is nil without the keys of the administrators.
+func (p *program) directory() *members.Directory {
+	if p.trust == nil {
+		return nil
+	}
+	return &members.Directory{Trust: *p.trust, From: p.store()}
+}
+
 // router registers the routes of the service. `follow` has none.
 func (p *program) router() *authz.Router {
 	rt := authz.NewRouter(authz.Deps{
@@ -241,7 +261,7 @@ func (p *program) router() *authz.Router {
 		Verifier:     credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{}),
 	})
 	if p.service == serviceAPI {
-		(&api.Handlers{Store: p.store(), Files: p.files}).Routes(rt)
+		(&api.Handlers{Store: p.store(), Files: p.files, Members: p.directory()}).Routes(rt)
 	}
 	return rt
 }
@@ -345,6 +365,9 @@ func (p *program) serve(ctx context.Context) error {
 		work.Go(func() {
 			// Before the settings are read there is no object store, and a run that needs it would fail.
 			if until(following, lookEvery, p.settings.Ready) {
+				if d := p.directory(); d != nil {
+					work.Go(func() { store.Watch(following, p.store(), d, membersEvery) })
+				}
 				work.Go(func() {
 					(&sets.Keeper{Store: p.store(), Files: p.files, Every: lookEvery, Patience: patience, InputsIn: inputsIn}).Run(following)
 				})

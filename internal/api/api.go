@@ -7,6 +7,7 @@ import (
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
+	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/credential"
@@ -20,10 +21,15 @@ const (
 	MayControl = "gleipnir.run.control"
 )
 
+// MayManage is the permission of who takes clusters in and lets them go.
+const MayManage = "gleipnir.place.manage"
+
 // Handlers answers the routes.
 type Handlers struct {
 	Store *store.Store
 	Files files.Store
+	// Members checks who is a member. It is nil in an installation without keys of administrators.
+	Members *members.Directory
 }
 
 // Routes registers the routes.
@@ -41,6 +47,13 @@ func (h *Handlers) Routes(rt *authz.Router) {
 	rt.Handle("POST /gleipnir/v1/sets/{id}/stop", h.stopSet, authz.Rule{Permission: MayControl})
 	rt.Handle("GET /gleipnir/v1/sets/{id}/inputs/{input}", h.setInput, authz.Rule{Permission: MayRead})
 	rt.Handle("PUT /gleipnir/v1/sets/{id}/inputs/{input}", h.putSet, authz.Rule{Permission: MayCreate})
+	rt.Handle("GET /gleipnir/v1/members", h.listMembers, authz.Rule{Permission: MayManage})
+	rt.Handle("PATCH /gleipnir/v1/members", h.changeMembers, authz.Rule{Permission: MayManage})
+	rt.Handle("PATCH /gleipnir/v1/members/{id}", h.changeMembers, authz.Rule{Permission: MayManage})
+	rt.Handle("POST /gleipnir/v1/members/words", h.makeWord, authz.Rule{Permission: MayManage})
+	// A controller is no caller of Odin: it shows a word, and later the key it got for it.
+	rt.Handle("POST /gleipnir/member/v1/join", h.join, authz.Rule{AllowAnonymous: true})
+	rt.Handle("POST /gleipnir/member/v1/call", h.memberCall, authz.Rule{AllowAnonymous: true})
 	rt.Handle("GET /gleipnir/v1/runs/{id}/result", h.result, authz.Rule{Permission: MayRead})
 	rt.Handle("GET /gleipnir/v1/runs/{id}/result/{path...}", h.resultPart, authz.Rule{Permission: MayRead})
 }
