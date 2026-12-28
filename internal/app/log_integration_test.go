@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/gleipnir/internal/api"
+	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/ids"
 )
@@ -159,4 +160,13 @@ func TestLog_HoldsNoCredential(t *testing.T) {
 	for _, line := range []string{"/gleipnir/member/v1/take", "term_too_far", "log_went_back"} {
 		require.Contains(t, c.api.log.String(), line)
 	}
+
+	// One line with a secret that was made for it goes into the log of the real program, and is found there.
+	planted := map[string]string{"a planted secret": members.NewKey()}
+	require.Empty(t, leaks(c.follow.log.String(), planted))
+	c.env = append(c.env, "GLEIPNIR_TEST_SECRET="+planted["a planted secret"])
+	follow := c.start("follow")
+	follow.drain()
+	follow.stop(t)
+	require.Equal(t, []string{"a planted secret"}, leaks(follow.log.String()+follow.faults.String(), planted))
 }
