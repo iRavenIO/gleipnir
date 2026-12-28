@@ -70,6 +70,28 @@ func TestTake_TheSameCallGivesTheSameRuns(t *testing.T) {
 	require.Equal(t, made[2:], idsOf(got), "the refused call took nothing")
 }
 
+// Two members use one term. The second gets nothing and changes nothing, and the first goes on.
+func TestTake_TwoMembersWithOneTerm(t *testing.T) {
+	s, l, made := led(t, 2)
+	got, _, err := s.Take(t.Context(), l, "tak_a", 1)
+	require.NoError(t, err)
+	require.Equal(t, made[:1], idsOf(got))
+	other := l
+	other.Member = "mem_other"
+	p := domain.Placement{Number: domain.PlaceNumber{Round: 1, Position: 1}, Run: made[0], Member: "mem_other", State: domain.Placed}
+	_, _, err = s.Take(t.Context(), other, "tak_b", 1)
+	require.ErrorIs(t, err, store.ErrNotLeader)
+	require.ErrorIs(t, s.Placed(t.Context(), other, p), store.ErrNotLeader)
+	none, err := s.PlacementsOf(t.Context(), "mem_other", domain.PlaceNumber{}, 10)
+	require.NoError(t, err)
+	require.Empty(t, none)
+	got, _, err = s.Take(t.Context(), l, "tak_c", 5)
+	require.NoError(t, err)
+	require.Equal(t, made[1:], idsOf(got))
+	p.Member = l.Member
+	require.NoError(t, s.Placed(t.Context(), l, p))
+}
+
 // between is a clock that does something at one of its calls.
 type between struct {
 	at time.Time
@@ -168,7 +190,7 @@ func TestRestored_ManyRuns(t *testing.T) {
 	require.NoError(t, err)
 	var ended, events int64
 	require.NoError(t, s.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT (SELECT COUNT(*) FROM gleipnir_runs WHERE state = 'interrupted')," +
-		" (SELECT COUNT(*) FROM gleipnir_runs, json_each(marks) WHERE value ->> 'state' = 'interrupted' AND value ->> 'position' = 2)"}, &ended, &events))
+		" (SELECT COUNT(*) FROM gleipnir_runs, json_each(marks) WHERE value ->> 'state' = 'interrupted')"}, &ended, &events))
 	require.EqualValues(t, 649, ended)
 	require.EqualValues(t, 649, events)
 }

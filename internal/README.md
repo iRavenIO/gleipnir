@@ -29,3 +29,4 @@ All Go code of Gleipnir except the program and the migrations. Go lets no other 
 - Bytes go to the object store first and are noted in the tables after that.
 - An archive is hostile, and so is everything that a program leaves in its folder.
 - No command and no output goes into a log.
+- `make itest` runs the tests that keep a run from starting twice a second time, on the real rqlite of the stack: `rqtest` then passes every statement on. A new test of that kind gets a name that `PLACEMENTS` in the Makefile finds, and opens one database.

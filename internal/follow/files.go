@@ -21,6 +21,7 @@ const (
 	cleanEvery = time.Hour
 	cleanAt    = 100
 	unmovedAt  = 500
+	moveIn     = 10 * time.Minute
 )
 
 var (
@@ -350,6 +351,10 @@ func (m *Member) moveOld(ctx context.Context) {
 }
 
 func (m *Member) moveOnce(ctx context.Context) (more bool, err error) {
+	// The files of the run are removed an hour after its rows are gone at the earliest, so a copy that is as slow as this writes nothing
+	// behind that.
+	ctx, cancel := context.WithTimeout(ctx, moveIn)
+	defer cancel()
 	run, events, err := m.Store.Unmoved(ctx, unmovedAt)
 	if err != nil || len(events) == 0 {
 		return false, err
@@ -376,15 +381,7 @@ func (m *Member) moveOnce(ctx context.Context) (more bool, err error) {
 	if err := files.PutPiece(ctx, m.Files, files.Pieces(of, domain.PlaceNumber{}), events); err != nil {
 		return false, err
 	}
-	if err := m.Store.Moved(ctx, run.ID, events[len(events)-1].Position); err != nil {
-		return false, err
-	}
-	// Another copy may have moved the same before, and the files may have been removed since.
-	old, err := m.Store.Old(ctx, run.ID)
-	if err == nil && old {
-		err = files.RemoveOld(ctx, m.Files, files.Pieces(of, domain.PlaceNumber{}))
-	}
-	return true, err
+	return true, m.Store.Moved(ctx, run.ID, events[len(events)-1].Position)
 }
 
 func (m *Member) old(ctx context.Context, key string, size int64) ([]byte, error) {

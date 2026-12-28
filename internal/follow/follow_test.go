@@ -23,6 +23,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/rq"
+	"github.com/iRavenIO/odin/pkg/testkit"
 )
 
 // stand is a place whose command is a word: `exit N`, `say N`, `mix N` with or without `hold`, `hold`, `sleep` or `none`. The result of a run is
@@ -465,23 +466,65 @@ func TestMoveOld_ShortReads(t *testing.T) {
 }
 
 // The files of a run are removed after 30 days, whatever moves its old output at that time.
+// timed refuses to move output without an end to it: files are removed an hour later.
+type timed struct {
+	files.Store
+	t *testing.T
+}
+
+func (s timed) Put(ctx context.Context, key string, r io.Reader, size int64) error {
+	end, ok := ctx.Deadline()
+	require.True(s.t, ok)
+	require.Less(s.t, time.Until(end), time.Hour/2)
+	return s.Store.Put(ctx, key, r, size)
+}
+
 func TestMoveOld_OfAnOldRun(t *testing.T) {
-	b := open(t)
-	m := b.member("cpy_a")
-	id := b.queue(60, "exit", "0")
-	require.NoError(t, b.files.Put(t.Context(), files.Output(files.Of(id), 2), strings.NewReader("block"), 5))
-	_, err := b.store.DB.Exec(t.Context(),
-		rq.Stmt{SQL: "UPDATE gleipnir_runs SET state = 'completed', ended_at = 1, marks = ? WHERE id = ?", Args: []any{`[{"position":1,"at":1,"state":"running"},{"position":3,"at":1,"state":"completed"}]`, id}},
-		rq.Stmt{SQL: "INSERT INTO gleipnir_unmoved (run_id, position, happened_at, type, stream, bytes, in_store) VALUES (?, 2, 1, 'output', 'stdout', 5, 1)", Args: []any{id}})
-	require.NoError(t, err)
-	old, err := b.store.WithOldFiles(t.Context(), 10)
-	require.NoError(t, err)
-	require.Empty(t, old, "it waits until its output is moved")
-	m.moveOld(t.Context())
-	require.Equal(t, domain.Event{Position: 2, At: 1, Type: domain.EventGap, Bytes: 5}, b.events(id, 1)[0])
-	require.NoError(t, m.cleanOnce(t.Context()))
-	require.Len(t, b.files.Keys(), 1)
-	require.Equal(t, domain.Event{Position: 2, At: 1, Type: domain.EventGap, Bytes: 5}, b.events(id, 1)[0])
+	for name, set := range map[string]bool{"of no set": false, "of a set": true} {
+		t.Run(name, func(t *testing.T) {
+			b := open(t)
+			m := b.member("cpy_a")
+			id := b.queue(60, "exit", "0")
+			owner := id
+			if set {
+				owner = ids.New("set")
+				_, err := b.store.DB.Exec(t.Context(),
+					rq.Stmt{SQL: "INSERT INTO gleipnir_sets (id, owner, kind, adapter, scenario, level, limits, inputs, place, state, idempotency_key, request_hash," +
+						" tenant_id, created_at, updated_at, ended_at) SELECT ?, owner, 'tests', '', '', level, limits, inputs, place, 'completed', 'old', '', tenant_id, 1, 1, 1" +
+						" FROM gleipnir_runs WHERE id = ?", Args: []any{owner, id}},
+					rq.Stmt{SQL: "UPDATE gleipnir_runs SET set_id = ?, number = 1 WHERE id = ?", Args: []any{owner, id}})
+				require.NoError(t, err)
+			}
+			of := files.Of(id)
+			if set {
+				of = files.Of(owner) + of
+			}
+			require.NoError(t, b.files.Put(t.Context(), files.Output(of, 2), strings.NewReader("block"), 5))
+			_, err := b.store.DB.Exec(t.Context(),
+				rq.Stmt{SQL: "UPDATE gleipnir_runs SET state = 'completed', ended_at = 1, marks = ? WHERE id = ?", Args: []any{`[{"position":1,"at":1,"state":"running"},{"position":3,"at":1,"state":"completed"}]`, id}},
+				rq.Stmt{SQL: "INSERT INTO gleipnir_unmoved (run_id, position, happened_at, type, stream, bytes, in_store) VALUES (?, 2, 1, 'output', 'stdout', 5, 1)", Args: []any{id}})
+			require.NoError(t, err)
+			old, err := b.store.WithOldFiles(t.Context(), 10)
+			require.NoError(t, err)
+			require.Empty(t, old, "it waits until its output is moved")
+			_, late, err := b.store.Unmoved(t.Context(), 10)
+			require.NoError(t, err)
+			m.Files = timed{b.files, t}
+			m.moveOld(t.Context())
+			m.Files = b.files
+			require.NoError(t, m.cleanOnce(t.Context()))
+			require.Equal(t, "block", string(b.events(id, 1)[0].Data), "not yet")
+			// Another copy read the same rows, writes the same later, and ends.
+			late[0].Data, late[0].Bytes = []byte("block"), 0
+			require.NoError(t, files.PutPiece(t.Context(), b.files, files.Pieces(of, domain.PlaceNumber{}), late))
+			clk := testkit.Clock(time.Now())
+			clk.Add(time.Hour + time.Second)
+			b.store.Clock = clk
+			require.NoError(t, m.cleanOnce(t.Context()))
+			require.Len(t, b.files.Keys(), 1)
+			require.Equal(t, domain.Event{Position: 2, At: 1, Type: domain.EventGap, Bytes: 5}, b.events(id, 1)[0])
+		})
+	}
 }
 
 // Output that an older release kept in rows and in objects of its own is read as before.

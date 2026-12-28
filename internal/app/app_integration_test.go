@@ -165,6 +165,8 @@ type service struct {
 	public, internal string
 	lines            *bufio.Scanner
 	log, faults      strings.Builder
+	// read is closed when all the log is in log, for a service that is drained.
+	read chan struct{}
 }
 
 // start runs a service and returns once it says that it is ready.
@@ -187,8 +189,11 @@ func (s *setup) start(name string) *service {
 
 // drain reads the log on, so that the service is never held up by it.
 func (v *service) drain() {
+	v.read = make(chan struct{})
 	go func() {
+		defer close(v.read)
 		for v.lines.Scan() {
+			v.log.WriteString(v.lines.Text() + "\n")
 		}
 	}()
 }
@@ -197,8 +202,12 @@ func (v *service) drain() {
 func (v *service) stop(t *testing.T) {
 	t.Helper()
 	require.NoError(t, v.cmd.Process.Signal(syscall.SIGTERM))
-	for v.lines.Scan() {
-		v.log.WriteString(v.lines.Text() + "\n")
+	if v.read != nil {
+		<-v.read
+	} else {
+		for v.lines.Scan() {
+			v.log.WriteString(v.lines.Text() + "\n")
+		}
 	}
 	require.NoError(t, v.cmd.Wait(), "%s%s", v.log.String(), v.faults.String())
 }
