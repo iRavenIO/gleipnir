@@ -1,15 +1,19 @@
 // Package rqtest is for tests only: a stand-in for rqlite over SQLite in memory, so that the statements of the store are
-// tried without the development stack.
+// tried without the development stack. With GLEIPNIR_TEST_RQLITE set, a program built with the tag integration passes every statement on
+// to the rqlite of the development stack instead, so that the same tests show the same there.
 package rqtest
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,7 +26,10 @@ import (
 
 // Server is the stand-in.
 type Server struct {
-	db    *sql.DB
+	db *sql.DB
+	// nodes are those of the real rqlite, asked in turn, or none.
+	nodes []string
+	turn  atomic.Int64
 	twice atomic.Bool
 	down  atomic.Bool
 	// Refused counts the requests that came while the stand-in was down.
@@ -37,9 +44,18 @@ func (s *Server) Twice(on bool) { s.twice.Store(on) }
 // Down makes every request fail.
 func (s *Server) Down(on bool) { s.down.Store(on) }
 
+// real prepares the rqlite of the development stack, in a program built for that.
+var real func(testing.TB) []string
+
 // Open starts a stand-in that holds the tables of Gleipnir.
 func Open(t testing.TB) (*rq.DB, *Server) {
 	t.Helper()
+	if os.Getenv("GLEIPNIR_TEST_RQLITE") != "" {
+		if real == nil {
+			t.Fatal("GLEIPNIR_TEST_RQLITE needs the tag integration")
+		}
+		return serve(t, &Server{nodes: real(t)})
+	}
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +75,11 @@ func Open(t testing.TB) (*rq.DB, *Server) {
 			t.Fatalf("%s: %v", n, err)
 		}
 	}
-	s := &Server{db: db}
+	return serve(t, &Server{db: db})
+}
+
+func serve(t testing.TB, s *Server) (*rq.DB, *Server) {
+	t.Helper()
 	web := httptest.NewServer(s)
 	t.Cleanup(web.Close)
 	c, err := rq.Open(web.URL)
@@ -73,6 +93,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.down.Load() {
 		s.Refused.Add(1)
 		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if len(s.nodes) > 0 {
+		s.pass(w, r)
 		return
 	}
 	var stmts [][]any
@@ -95,6 +119,42 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		results = []any{map[string]any{"error": err.Error()}}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+}
+
+// pass sends a request on to the real rqlite.
+func (s *Server) pass(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	times := 1
+	if strings.HasPrefix(r.URL.Path, "/db/execute") {
+		s.Writes.Add(1)
+		if s.twice.Load() {
+			times = 2
+		}
+	}
+	for i := range times {
+		node := s.nodes[int(s.turn.Add(1))%len(s.nodes)]
+		on, err := http.NewRequestWithContext(r.Context(), r.Method, node+r.URL.RequestURI(), bytes.NewReader(body))
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		on.Header = r.Header.Clone()
+		res, err := http.DefaultClient.Do(on)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if i == times-1 {
+			w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
+			w.WriteHeader(res.StatusCode)
+			_, _ = io.Copy(w, res.Body)
+		}
+		_ = res.Body.Close()
+	}
 }
 
 func (s *Server) execute(ctx context.Context, stmts [][]any) ([]any, error) {

@@ -26,9 +26,11 @@ type clusters struct {
 	*setup
 	trust   members.Trust
 	command func(args ...string) string
+	api     *service
+	follow  *service
 }
 
-func startClusters(t *testing.T) *clusters {
+func startClusters(t *testing.T, env ...string) *clusters {
 	t.Helper()
 	s := prepare(t)
 	s.migrate()
@@ -50,9 +52,11 @@ func startClusters(t *testing.T) *clusters {
 	keyFile := write("key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 	tokenFile := write("token", []byte(s.issuer.Token(t, map[string]any{"role": "admin"})))
 	s.env = append(s.env, "GLEIPNIR_TRUST_FILE="+trustFile)
+	s.env = append(s.env, env...)
 	api, follow := s.start("api"), s.start("follow")
 	api.drain()
 	follow.drain()
+	c.api, c.follow = api, follow
 	s.url = "http://" + api.public
 	c.command = func(args ...string) string {
 		t.Helper()
@@ -66,18 +70,26 @@ func startClusters(t *testing.T) *clusters {
 }
 
 func (c *clusters) join() (id, memberKey, fingerprint string) {
+	c.t.Helper()
+	id, memberKey, fingerprint, _, _ = c.joined()
+	return id, memberKey, fingerprint
+}
+
+// joined also gives the word and the signature with which the controller joined.
+func (c *clusters) joined() (id, memberKey, fingerprint, word, signature string) {
 	t := c.t
 	t.Helper()
-	word, _, _ := strings.Cut(c.command("word"), "\n")
+	word, _, _ = strings.Cut(c.command("word"), "\n")
 	public, key, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
 	pin := []string{strings.Repeat("c", 44)}
+	signature = members.SignJoin(key, word, "", "0.1.0", pin)
 	body, err := json.Marshal(map[string]any{"protocol": 1, "word": word, "public_key": base64.StdEncoding.EncodeToString(public),
-		"core_keys": pin, "version": "0.1.0", "signature": members.SignJoin(key, word, "", "0.1.0", pin)})
+		"core_keys": pin, "version": "0.1.0", "signature": signature})
 	require.NoError(t, err)
 	status, out := c.call("", "POST", "/gleipnir/member/v1/join", "", string(body))
 	require.Equal(t, 201, status, out)
-	return out["id"].(string), out["key"].(string), out["fingerprint"].(string)
+	return out["id"].(string), out["key"].(string), out["fingerprint"].(string), word, signature
 }
 
 // asMember calls as a controller, and reads a good answer into out.

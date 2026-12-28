@@ -76,14 +76,9 @@ func (s *Store) Unmoved(ctx context.Context, limit int) (domain.Run, []domain.Ev
 
 // Moved removes the rows of output that is in the object store now.
 func (s *Store) Moved(ctx context.Context, run string, last int64) error {
-	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "DELETE FROM gleipnir_unmoved WHERE run_id = ? AND position <= ?", Args: []any{run, last}})
+	_, err := s.DB.Exec(ctx,
+		rq.Stmt{SQL: "UPDATE gleipnir_runs SET moved_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM gleipnir_unmoved WHERE run_id = ? AND position <= ?)",
+			Args: []any{s.now(), run, run, last}},
+		rq.Stmt{SQL: "DELETE FROM gleipnir_unmoved WHERE run_id = ? AND position <= ?", Args: []any{run, last}})
 	return err
-}
-
-// Old tells whether the files of a run have been kept for as long as they are.
-func (s *Store) Old(ctx context.Context, run string) (bool, error) {
-	var n int64
-	err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM gleipnir_runs r LEFT JOIN gleipnir_sets s ON s.id = r.set_id" +
-		" WHERE r.id = ? AND CASE WHEN r.set_id IS NULL THEN r.ended_at ELSE s.ended_at END < ?", Args: []any{run, s.now() - domain.KeepFiles.Milliseconds()}}, &n)
-	return n == 1, err
 }

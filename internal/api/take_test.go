@@ -191,6 +191,19 @@ func (c *clusters) state(id string) (state, cause string) {
 	return state, cause
 }
 
+// states gives the state of each event that the run has for a change of state.
+func (c *clusters) states(id string) (out []string) {
+	c.t.Helper()
+	rows, err := c.store.DB.Query(c.t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT value ->> 'state' FROM gleipnir_runs, json_each(marks) WHERE gleipnir_runs.id = ? ORDER BY key", Args: []any{id}})
+	require.NoError(c.t, err)
+	for rows.Next() {
+		var s string
+		require.NoError(c.t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	return out
+}
+
 func (c *clusters) write(text string, args ...any) {
 	c.t.Helper()
 	_, err := c.store.DB.Exec(c.t.Context(), rq.Stmt{SQL: text, Args: args})
@@ -262,6 +275,7 @@ func TestTake_FromTheQueueToTheMember(t *testing.T) {
 
 func TestTake_TheLeaderIsFenced(t *testing.T) {
 	c := openClusters(t)
+	c.server.Twice(true)
 	m, _ := c.controller(true)
 	made := c.ask(c.person(), 30, hi)
 	m.term = 5
@@ -329,6 +343,7 @@ func TestTake_OnlyAMemberWithAVoteLeads(t *testing.T) {
 
 func TestPlaced_LateWordsAreTaken(t *testing.T) {
 	c := openClusters(t)
+	c.server.Twice(true)
 	m, _ := c.controller(true)
 	made := c.ask(c.person(), 102, hi)
 	_, code := m.take(200)
@@ -504,28 +519,32 @@ func TestMemberRuns_OfACopyThatIsGone(t *testing.T) {
 // A backup of three days ago, and an administrator signs a new round before the leader calls. The age of the backup counts all
 // the same, also when it holds no word of a leader.
 func TestRestored_ANewRoundHidesNoAge(t *testing.T) {
-	for _, row := range []bool{true, false} {
-		c := openClusters(t)
-		m, _ := c.controller(true)
-		made := c.ask(c.person(), 1, hi)
-		_, code := m.open()
-		require.Empty(t, code)
-		if !row {
-			c.write("DELETE FROM gleipnir_leading")
-		}
-		c.clock.Add(72 * time.Hour)
-		c.me = c.admin()
-		c.change(m.id, members.Change{NewRound: true})
-		m.round, m.seen = 2, anotherLife
-		_, code = m.take(1)
-		require.Equal(t, "restored", code)
-		_, code = m.restore(map[string]any{"log_whole_since": c.clock.Now().Add(-100 * time.Hour).UTC().Format(time.RFC3339)})
-		require.Empty(t, code)
-		state, _ := c.state(made[0])
-		require.Equal(t, "interrupted", state)
-		a, code := m.take(1)
-		require.Empty(t, code)
-		require.Empty(t, a.Runs)
+	for name, row := range map[string]bool{"with its row": true, "without": false} {
+		t.Run(name, func(t *testing.T) {
+			c := openClusters(t)
+			m, _ := c.controller(true)
+			made := c.ask(c.person(), 1, hi)
+			_, code := m.open()
+			require.Empty(t, code)
+			if !row {
+				c.write("DELETE FROM gleipnir_leading")
+			}
+			c.clock.Add(72 * time.Hour)
+			c.me = c.admin()
+			c.change(m.id, members.Change{NewRound: true})
+			m.round, m.seen = 2, anotherLife
+			c.server.Twice(true)
+			_, code = m.take(1)
+			require.Equal(t, "restored", code)
+			_, code = m.restore(map[string]any{"log_whole_since": c.clock.Now().Add(-100 * time.Hour).UTC().Format(time.RFC3339)})
+			require.Empty(t, code)
+			state, _ := c.state(made[0])
+			require.Equal(t, "interrupted", state)
+			require.Equal(t, []string{"queued", "interrupted"}, c.states(made[0]))
+			a, code := m.take(1)
+			require.Empty(t, code)
+			require.Empty(t, a.Runs)
+		})
 	}
 }
 
@@ -578,6 +597,7 @@ func TestRestored(t *testing.T) {
 			require.Empty(t, m.place(made[1], 2))
 			// The backup was made before the last call.
 			c.write("UPDATE gleipnir_leading SET takes = takes - 1")
+			c.server.Twice(true)
 			_, code := m.take(5)
 			require.Equal(t, "restored", code)
 			require.Equal(t, "restored", m.place(made[2], 3))
@@ -597,14 +617,18 @@ func TestRestored(t *testing.T) {
 			require.Empty(t, m.ask("POST", "restored", m.lead(held), nil))
 			want := map[string]string{made[0]: "preparing", made[1]: "interrupted", made[2]: "queued", made[3]: "preparing", made[4]: "interrupted",
 				made[5]: "queued", after: "queued"}
+			events := map[string][]string{made[0]: {"queued", "preparing"}, made[1]: {"queued", "preparing", "interrupted"}, made[2]: {"queued"},
+				made[3]: {"queued", "preparing"}, made[4]: {"queued", "interrupted"}, made[5]: {"queued"}, after: {"queued"}}
 			waiting := []string{made[5], after}
 			if old {
 				want[made[5]], waiting = "interrupted", waiting[1:]
+				events[made[5]] = []string{"queued", "interrupted"}
 			}
 			for id, state := range want {
 				got, cause := c.state(id)
 				require.Equal(t, state, got, id)
 				require.Equal(t, state == "interrupted", cause == domain.RestoredCause)
+				require.Equal(t, events[id], c.states(id))
 			}
 			a, code := m.take(5)
 			require.Empty(t, code)

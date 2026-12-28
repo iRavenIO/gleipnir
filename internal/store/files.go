@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/odin/pkg/rq"
@@ -76,16 +77,21 @@ func (s *Store) Result(ctx context.Context, run string) ([]domain.ResultPart, er
 	return out, nil
 }
 
+// movedAgo is much longer than one copy may take to move output.
+const movedAgo = time.Hour
+
 // WithOldFiles lists sets, and runs that belong to none, that ended longer ago than files are kept and whose files were
-// not removed yet. Those with output that an older release kept in rows wait until it is moved.
+// not removed yet. Those with output that an older release kept in rows wait until it is moved, and
+// movedAgo longer.
 func (s *Store) WithOldFiles(ctx context.Context, limit int) ([]string, error) {
 	const old = " WHERE tenant_id = ? AND ended_at < ? AND files_removed_at IS NULL"
-	before := s.now() - domain.KeepFiles.Milliseconds()
+	const waits = "(r.moved_at > ? OR EXISTS (SELECT 1 FROM gleipnir_unmoved u WHERE u.run_id = r.id))"
+	before, moved := s.now()-domain.KeepFiles.Milliseconds(), s.now()-movedAgo.Milliseconds()
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, ended_at FROM gleipnir_runs" + old + " AND set_id IS NULL" +
-		" AND NOT EXISTS (SELECT 1 FROM gleipnir_unmoved u WHERE u.run_id = gleipnir_runs.id)" +
+		" AND NOT EXISTS (SELECT 1 FROM gleipnir_runs r WHERE r.id = gleipnir_runs.id AND " + waits + ")" +
 		" UNION ALL SELECT id, ended_at FROM gleipnir_sets" + old +
-		" AND NOT EXISTS (SELECT 1 FROM gleipnir_unmoved u JOIN gleipnir_runs r ON r.id = u.run_id WHERE r.set_id = gleipnir_sets.id) ORDER BY ended_at LIMIT ?",
-		Args: []any{s.Tenant, before, s.Tenant, before, limit}})
+		" AND NOT EXISTS (SELECT 1 FROM gleipnir_runs r WHERE r.set_id = gleipnir_sets.id AND " + waits + ") ORDER BY ended_at LIMIT ?",
+		Args: []any{s.Tenant, before, moved, s.Tenant, before, moved, limit}})
 	if err != nil {
 		return nil, err
 	}
