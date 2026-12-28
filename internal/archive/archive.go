@@ -30,6 +30,7 @@ const (
 	LinkOutside  Rule = "link_outside"
 	HardLink     Rule = "hard_link"
 	Device       Rule = "device"
+	NameTaken    Rule = "name_taken"
 	TooLarge     Rule = "too_large"
 	TooMany      Rule = "too_many"
 	Unreadable   Rule = "unreadable"
@@ -43,6 +44,7 @@ var why = map[Rule]string{
 	LinkOutside:  "a link can lead out of the folder",
 	HardLink:     "it holds a hard link",
 	Device:       "it holds something that is no file, folder or link",
+	NameTaken:    "it has lines at its top, a name that a set needs for itself; give it another name and send the folder in a new set",
 	TooLarge:     "its files are larger than the limit",
 	TooMany:      "it holds too many files or names",
 	Unreadable:   "it cannot be read as a tar archive",
@@ -216,11 +218,11 @@ func disk(err error) error {
 	return &Broken{Unreadable}
 }
 
-// Without copies the files, folders and links of an archive to out, but not top and what lies in it. It checks nothing
+// Copy copies the files, folders and links of an archive to out, and refuses one that has the name taken at its top. It checks nothing
 // else: that is for Unpack, which reads out. It reads r to its end, and an error of r comes back as it is.
-func Without(ctx context.Context, r io.Reader, out *tar.Writer, top string) error {
+func Copy(ctx context.Context, r io.Reader, out *tar.Writer, taken string) error {
 	from := &source{ctx: ctx, r: r}
-	err := without(tar.NewReader(from), out, top)
+	err := copyAll(tar.NewReader(from), out, taken)
 	if err == nil {
 		_, err = io.Copy(io.Discard, from)
 	}
@@ -230,7 +232,7 @@ func Without(ctx context.Context, r io.Reader, out *tar.Writer, top string) erro
 	return err
 }
 
-func without(in *tar.Reader, out *tar.Writer, top string) error {
+func copyAll(in *tar.Reader, out *tar.Writer, taken string) error {
 	for {
 		h, err := in.Next()
 		if errors.Is(err, io.EOF) {
@@ -239,8 +241,11 @@ func without(in *tar.Reader, out *tar.Writer, top string) error {
 		if err != nil {
 			return &Broken{Unreadable}
 		}
-		if name := strings.TrimPrefix(h.Name, "./"); h.Typeflag == tar.TypeXGlobalHeader || name == top || strings.HasPrefix(name, top+"/") {
+		if h.Typeflag == tar.TypeXGlobalHeader {
 			continue
+		}
+		if name := strings.TrimPrefix(h.Name, "./"); name == taken || strings.HasPrefix(name, taken+"/") {
+			return &Broken{NameTaken}
 		}
 		if err := out.WriteHeader(&tar.Header{Typeflag: h.Typeflag, Name: h.Name, Linkname: h.Linkname, Mode: h.Mode, Size: h.Size}); err != nil {
 			return err

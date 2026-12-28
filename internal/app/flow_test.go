@@ -166,6 +166,33 @@ func TestFlow_OneScenarioAndAll(t *testing.T) {
 	require.Equal(t, "The plan was refused by the rule plan_empty: it has no line.", *s.Cause)
 }
 
+func TestFlow_FolderWithItsOwnLines_IsRefusedBeforeAnyLine(t *testing.T) {
+	f := openFlows(t)
+	f.follow()
+	s, lines := f.until(f.create("all", "a 0 0\n", "lines"), setEnded)
+	require.Equal(t, domain.SetFailed, s.State)
+	require.Contains(t, *s.Cause, "name_taken")
+	require.Contains(t, *s.Cause, "give it another name and send the folder in a new set")
+	require.Len(t, lines, 1)
+
+	// An ordinary run takes the same folder.
+	parts, err := f.store.Parts(t.Context(), s.ID, domain.Workspace)
+	require.NoError(t, err)
+	r, err := f.store.Create(t.Context(), domain.Run{ID: ids.New("run"), Owner: s.Owner, Kind: "command", Level: "normal", Image: "standard",
+		Command: []string{"test", "-f", "lines"}, Limits: s.Limits, Place: s.Place, Inputs: s.Inputs}, "a", "")
+	require.NoError(t, err)
+	there, err := f.store.AddPart(t.Context(), r.ID, domain.Workspace, parts[0])
+	require.NoError(t, err)
+	require.True(t, there)
+	for !r.State.Ended() {
+		now, err := f.store.Run(t.Context(), s.Owner, r.ID)
+		require.NoError(t, err)
+		r = *now
+		time.Sleep(5 * time.Millisecond)
+	}
+	require.Equal(t, domain.Completed, r.State, "%v", r.Cause)
+}
+
 func TestFlow_ReportFails_LinesStay(t *testing.T) {
 	f := openFlows(t)
 	f.follow()

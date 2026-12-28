@@ -63,8 +63,11 @@ func (f *Follower) follow(ctx context.Context, t *trip) {
 	job := place.Job{Run: t.run.ID, Image: t.run.Image, Command: t.run.Command, Output: out.write}
 	if t.run.Inputs.Workspace != nil {
 		job.Workspace = t.workspace
-		if t.run.IsReport() {
+		switch {
+		case t.run.IsReport():
 			job.Workspace = t.reported
+		case t.run.Set != "" && t.run.Number == 0:
+			job.Workspace = t.planned
 		}
 	}
 	work, err := f.Place.Start(ctx, job)
