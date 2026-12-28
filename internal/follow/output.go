@@ -10,28 +10,26 @@ import (
 const (
 	// keep is how many bytes of a run's output are kept in all.
 	keep = 64 << 20
-	// The first bytes go into the store, in events of at most piece bytes, and are there at once. What is behind
-	// inStore bytes or pieces events goes to the object store in blocks, and is there after blockWait at the latest.
-	inStore   = 1 << 20
+	// The first bytes are kept for good, in events of at most piece bytes, and are there at once. What is behind first bytes or
+	// pieces events comes in blocks, is there after blockWait at the latest, and goes with the files of the run.
+	first     = 1 << 20
 	piece     = 32 << 10
-	pieces    = 20000
+	pieces    = 100_000
 	block     = 1 << 20
 	blockWait = 5 * time.Second
-	// One write holds so much that a run with all its output waiting ends soon, and little enough for the time a write
-	// may take.
-	writeBytes  = 128 << 10
-	writeEvents = 500
-	writeBlocks = 4
+	// One object holds at most so much.
+	objectBytes  = 1 << 20
+	objectEvents = 5000
 )
 
-// output holds what a command wrote until it is in the store. A write never waits for the store, so this is at most keep
+// output holds what a command wrote until it is in the object store. A write never waits for that, so this is at most keep
 // bytes.
 type output struct {
 	mu            sync.Mutex
 	waiting       []domain.Event
 	made          int
 	kept, leftOut int64
-	// blocks says that the output goes to the object store from now on. The order between the two streams is then kept
+	// blocks says that the output comes in blocks from now on. The order between the two streams is then kept
 	// from block to block only.
 	blocks bool
 	now    func() int64
@@ -43,7 +41,7 @@ func (o *output) write(stream string, b []byte) {
 	take := min(int64(len(b)), keep-o.kept)
 	o.leftOut += int64(len(b)) - take
 	for b = b[:take]; len(b) > 0; {
-		o.blocks = o.blocks || o.kept >= inStore || o.made >= pieces
+		o.blocks = o.blocks || o.kept >= first || o.made >= pieces
 		e, room := o.open(stream)
 		n := min(len(b), room)
 		e.Data = append(e.Data, b[:n]...)
@@ -60,7 +58,7 @@ func (o *output) open(stream string) (*domain.Event, int) {
 	}
 	for i := len(o.waiting) - 1; i >= 0; i-- {
 		e := &o.waiting[i]
-		if e.InStore != o.blocks {
+		if e.Block != o.blocks {
 			break
 		}
 		if e.Stream == stream {
@@ -74,7 +72,7 @@ func (o *output) open(stream string) (*domain.Event, int) {
 		}
 	}
 	o.made++
-	o.waiting = append(o.waiting, domain.Event{Type: domain.EventOutput, At: o.now(), Stream: stream, InStore: o.blocks})
+	o.waiting = append(o.waiting, domain.Event{Type: domain.EventOutput, At: o.now(), Stream: stream, Block: o.blocks})
 	return &o.waiting[len(o.waiting)-1], o.room(most)
 }
 
@@ -83,19 +81,15 @@ func (o *output) room(n int) int {
 	if o.blocks {
 		return n
 	}
-	return min(n, int(inStore-o.kept))
+	return min(n, int(first-o.kept))
 }
 
-// oneWrite is the part of the events that goes into the next write.
-func oneWrite(events []domain.Event) []domain.Event {
+// oneObject is the part of the events that goes into the next object.
+func oneObject(events []domain.Event) []domain.Event {
 	size := 0
 	for i, e := range events {
-		if e.InStore {
-			size += writeBytes / writeBlocks
-		} else {
-			size += len(e.Data)
-		}
-		if i == writeEvents || i > 0 && size > writeBytes {
+		size += len(e.Data)
+		if i == objectEvents || i > 0 && size > objectBytes {
 			return events[:i]
 		}
 	}
@@ -106,7 +100,7 @@ func oneWrite(events []domain.Event) []domain.Event {
 func (o *output) take(last bool) []domain.Event {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if n := len(o.waiting); !last && n > 0 && o.waiting[0].InStore && o.now()-o.waiting[0].At < blockWait.Milliseconds() {
+	if n := len(o.waiting); !last && n > 0 && o.waiting[0].Block && o.now()-o.waiting[0].At < blockWait.Milliseconds() {
 		size := 0
 		for _, e := range o.waiting {
 			size += len(e.Data)
@@ -120,12 +114,9 @@ func (o *output) take(last bool) []domain.Event {
 	return out
 }
 
-// gap is the event that says how much was left out, if anything was.
-func (o *output) gap() []domain.Event {
+// left is how many bytes were left out because the run has too much output.
+func (o *output) left() int64 {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.leftOut == 0 {
-		return nil
-	}
-	return []domain.Event{{Type: domain.EventGap, At: o.now(), Bytes: o.leftOut}}
+	return o.leftOut
 }

@@ -43,19 +43,19 @@ func (s *Store) AddPart(ctx context.Context, run, input string, p domain.InputPa
 }
 
 // KeepResult notes the parts of the result of a run that ends. Their bytes are in the object store already. It answers
-// ErrMoved when follower does not drive the run any more.
-func (s *Store) KeepResult(ctx context.Context, run, follower string, parts []domain.ResultPart) error {
+// ErrMoved when the run is not placed so.
+func (s *Store) KeepResult(ctx context.Context, on domain.Placement, parts []domain.ResultPart) error {
 	stmts := make([]rq.Stmt, len(parts))
 	for i, p := range parts {
 		stmts[i] = rq.Stmt{SQL: "INSERT INTO gleipnir_results (run_id, number, name, bytes, sha384, created_at)" +
-			" SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ? AND follower = ?)" +
+			" SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ?) AND " + under +
 			" ON CONFLICT DO NOTHING",
-			Args: []any{run, p.Number, p.Name, p.Bytes, p.SHA384, s.now(), s.Tenant, run, string(domain.Ending), follower}}
+			Args: append([]any{on.Run, p.Number, p.Name, p.Bytes, p.SHA384, s.now(), s.Tenant, on.Run, string(domain.Ending)}, s.number(on)...)}
 	}
 	if _, err := s.DB.Exec(ctx, stmts...); err != nil {
 		return err
 	}
-	return s.holds(ctx, run, follower, domain.Ending)
+	return s.holds(ctx, on, domain.Ending)
 }
 
 // Result lists the parts of the result of a run, the patch first.
@@ -77,12 +77,14 @@ func (s *Store) Result(ctx context.Context, run string) ([]domain.ResultPart, er
 }
 
 // WithOldFiles lists sets, and runs that belong to none, that ended longer ago than files are kept and whose files were
-// not removed yet.
+// not removed yet. Those with output that an older release kept in rows wait until it is moved.
 func (s *Store) WithOldFiles(ctx context.Context, limit int) ([]string, error) {
 	const old = " WHERE tenant_id = ? AND ended_at < ? AND files_removed_at IS NULL"
 	before := s.now() - domain.KeepFiles.Milliseconds()
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, ended_at FROM gleipnir_runs" + old + " AND set_id IS NULL" +
-		" UNION ALL SELECT id, ended_at FROM gleipnir_sets" + old + " ORDER BY ended_at LIMIT ?",
+		" AND NOT EXISTS (SELECT 1 FROM gleipnir_unmoved u WHERE u.run_id = gleipnir_runs.id)" +
+		" UNION ALL SELECT id, ended_at FROM gleipnir_sets" + old +
+		" AND NOT EXISTS (SELECT 1 FROM gleipnir_unmoved u JOIN gleipnir_runs r ON r.id = u.run_id WHERE r.set_id = gleipnir_sets.id) ORDER BY ended_at LIMIT ?",
 		Args: []any{s.Tenant, before, s.Tenant, before, limit}})
 	if err != nil {
 		return nil, err
@@ -99,13 +101,11 @@ func (s *Store) WithOldFiles(ctx context.Context, limit int) ([]string, error) {
 	return out, nil
 }
 
-// ForgetFiles removes what names files of a run, or of a set and all its runs. Output in the object store becomes a gap.
+// ForgetFiles removes what names files of a run, or of a set and all its runs.
 // It comes before the removal of the files, and FilesRemoved after it.
 func (s *Store) ForgetFiles(ctx context.Context, id string) error {
 	const of = " WHERE (run_id = ? OR run_id IN (SELECT id FROM gleipnir_runs WHERE set_id = ?))"
 	_, err := s.DB.Exec(ctx,
-		rq.Stmt{SQL: "UPDATE gleipnir_events SET type = ?, stream = NULL, in_store = NULL" + of + " AND in_store = 1",
-			Args: []any{domain.EventGap, id, id}},
 		rq.Stmt{SQL: "DELETE FROM gleipnir_input_parts" + of, Args: []any{id, id}},
 		rq.Stmt{SQL: "DELETE FROM gleipnir_results" + of, Args: []any{id, id}})
 	return err

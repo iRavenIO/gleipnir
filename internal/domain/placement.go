@@ -50,6 +50,8 @@ type Placement struct {
 	PlacedAt    int64
 	// NeedsAt is when the member last fetched the run, StartedAt when it said that the run was made.
 	NeedsAt, StartedAt, EndedAt *int64
+	// CutOffAt is the last call of the process that had the run, when another one speaks for the member since.
+	CutOffAt *int64
 
 	Owner    string
 	RunState State

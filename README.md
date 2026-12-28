@@ -38,6 +38,8 @@ gleipnir follow     # takes runs from the queue and drives them to their end
 
 Each command needs `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_GLEIPNIR_DB_URL` and `ODIN_CACHE_URL`. `follow` also needs `GLEIPNIR_PLACE`, the kind of the place where runs happen. The only kind today is `fake`: it runs a command as an ordinary process of the machine and **closes nothing in**. It is only in a program built with `-tags fakeplace`; every other program refuses to start with it. For `fake`, `GLEIPNIR_ADAPTERS` can name a folder that holds a folder of programs for each adapter, like [`test/proof/adapter`](test/proof/adapter).
 
+One copy of `follow` at a time speaks for `fake`; the others wait until it has not called for 30 seconds. When a copy is killed, nobody knows how its runs ended. They are shown as `cut_off`, stay in the state they had, and no other copy starts them again.
+
 `api` and `follow` also need `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL`, and `ODIN_KEYSERVICE_ROLE` or `ODIN_KEYSERVICE_TOKEN_FILE`. With them they read the settings of the installation, which name the object store, and are not ready before.
 
 `GLEIPNIR_TRUST_FILE` names the file with the keys of the administrators, for both. Without it no cluster can join.
@@ -60,7 +62,8 @@ tar -cf folder.tar -C my-folder .
 - An archive that leads out of its folder, or is larger than 2 GiB unpacked, fails the run. The cause names the rule.
 - The patch leaves out what is named `.git`, and empty folders.
 - A binary file is in the patch with its new content only, so the patch cannot be applied in reverse.
-- Files and results are removed 30 days after the end.
+- Files and results are removed 30 days after the end. The first MiB of the output stays.
+- Output lies in the object store in pieces, not in the database. After an upgrade `follow` moves what an older release kept in rows; until then the events of such a run answer 503.
 - Output waits in the memory of `follow` until it is stored: at most 64 MiB for each of the 8 runs that one copy drives.
 
 ## A folder with a workflow

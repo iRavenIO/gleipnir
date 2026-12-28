@@ -385,7 +385,7 @@ func (h *Handlers) runsOnMember(w http.ResponseWriter, r *http.Request) error {
 		if err := httpx.DecodeCursor(page.Cursor, &before); err != nil {
 			return err
 		}
-		if before.Round < 1 {
+		if before.Round < 0 || before.Position < 1 {
 			return httpx.Invalid("cursor")
 		}
 	}
@@ -412,6 +412,9 @@ func (h *Handlers) runsOnMember(w http.ResponseWriter, r *http.Request) error {
 		last := p.PlacedAt
 		if at := all[i].LastCall; at != nil {
 			last = max(last, *at)
+		}
+		if p.CutOffAt != nil {
+			last = *p.CutOffAt
 		}
 		v := runOnMember{Run: p.Run, Owner: p.Owner, Number: p.Number.String(), State: p.Shown(now, last), PlacedAt: moment(p.PlacedAt),
 			NeedsAt: momentOr(p.NeedsAt), StartedAt: momentOr(p.StartedAt), EndedAt: momentOr(p.EndedAt), LastCall: momentOr(all[i].LastCall)}

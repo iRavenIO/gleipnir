@@ -63,12 +63,10 @@ func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (dom
 	now := s.now()
 	if _, err := s.DB.Exec(ctx,
 		rq.Stmt{SQL: "INSERT INTO gleipnir_runs (id, owner, kind, level, image, command, limits, inputs, outputs, place, state, idempotency_key, request_hash," +
-			" tenant_id, created_at, updated_at, set_id, number, bound) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+			" tenant_id, created_at, updated_at, set_id, number, bound, marks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json_array(json(?))) ON CONFLICT DO NOTHING",
 			Args: []any{r.ID, r.Owner, r.Kind, r.Level, r.Image, texts[0], texts[1], texts[2], texts[3], r.Place, string(domain.Queued),
-				key, hash, s.Tenant, now, now, orNull(r.Set), number, texts[4]}},
-		rq.Stmt{SQL: "INSERT INTO gleipnir_events (run_id, position, happened_at, type, state)" +
-			" SELECT ?, 1, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE id = ?) ON CONFLICT DO NOTHING",
-			Args: []any{r.ID, now, domain.EventState, string(domain.Queued), r.ID}},
+				key, hash, s.Tenant, now, now, orNull(r.Set), number, texts[4],
+				mark{Position: 1, At: now, State: string(domain.Queued)}.text()}},
 		rq.Stmt{SQL: "INSERT INTO gleipnir_input_parts (run_id, input, position, bytes, sha256, object, created_at)" +
 			" SELECT ?, input, position, bytes, sha256, object, created_at FROM gleipnir_input_parts" +
 			" WHERE run_id = ? AND EXISTS (SELECT 1 FROM gleipnir_runs WHERE id = ?) ON CONFLICT DO NOTHING",
@@ -123,16 +121,22 @@ func (s *Store) Runs(ctx context.Context, owner string, beforeAt int64, beforeID
 	return s.runs(ctx, rq.None, sql+" ORDER BY created_at DESC, id DESC LIMIT ?", append(args, limit)...)
 }
 
-// Move is one change of the state of a run. Follower is who drives the run before it, and Next who does after it; an
-// empty name is nobody. Position is that of its event.
+// Move is one change of the state of a run. On is the placement under which the run is moved: only a queued run needs none.
+// Position is that of its event.
 type Move struct {
-	Run            string
-	From, To       domain.State
-	Follower, Next string
-	Cause          string
+	Run      string
+	From, To domain.State
+	On       domain.Placement
+	Cause    string
 	// ExitStatus is for an end after a command that ended by itself.
 	ExitStatus *int64
 	Position   int64
+	// LeftOut is how many bytes of output are nowhere. A gap then takes the position before Position.
+	LeftOut int64
+	// Doubt is the last output, if the object store did not answer.
+	Doubt *domain.Doubt
+	// Copy is for a run that no process may have started: the move holds only while this copy speaks for the member.
+	Copy string
 }
 
 func orNull(s string) *string {
@@ -142,8 +146,15 @@ func orNull(s string) *string {
 	return &s
 }
 
-// Move changes the state only if it is still From and Follower still drives the run. Otherwise it answers ErrMoved. No state
-// changes without its event: if the position is not free, it answers ErrTaken.
+// under is the condition that a run is placed on this member under this number.
+const under = "EXISTS (SELECT 1 FROM gleipnir_placements WHERE tenant_id = ? AND round = ? AND position = ? AND run_id = ? AND member_id = ?)"
+
+func (s *Store) number(p domain.Placement) []any {
+	return []any{s.Tenant, p.Number.Round, p.Number.Position, p.Run, p.Member}
+}
+
+// Move changes the state, and keeps the event of it, only if the state is still From and the run is placed as On says.
+// Otherwise it answers ErrMoved. An end also ends the placement.
 func (s *Store) Move(ctx context.Context, m Move) error {
 	if !domain.Allowed(m.From, m.To) {
 		return errors.New("store: a run never goes from " + string(m.From) + " to " + string(m.To))
@@ -153,17 +164,27 @@ func (s *Store) Move(ctx context.Context, m Move) error {
 	if m.To.Ended() {
 		endedAt = &now
 	}
-	done, err := s.DB.Exec(ctx,
-		rq.Stmt{SQL: "UPDATE gleipnir_runs SET state = ?, cause = ?, follower = ?, updated_at = ?, ended_at = ?, exit_status = ?" +
-			" WHERE tenant_id = ? AND id = ? AND state = ? AND follower IS ?" +
-			" AND NOT EXISTS (SELECT 1 FROM gleipnir_events WHERE run_id = ? AND position = ?)",
-			Args: []any{string(m.To), orNull(m.Cause), orNull(m.Next), now, endedAt, m.ExitStatus, s.Tenant, m.Run, string(m.From), orNull(m.Follower),
-				m.Run, m.Position}},
-		rq.Stmt{SQL: "INSERT INTO gleipnir_events (run_id, position, happened_at, type, state, cause)" +
-			" SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ? AND follower IS ?)" +
-			" ON CONFLICT DO NOTHING",
-			Args: []any{m.Run, m.Position, now, domain.EventState, string(m.To), orNull(m.Cause), s.Tenant, m.Run, string(m.To), orNull(m.Next)}},
-	)
+	m.On.Run = m.Run
+	marks, args := "json_insert(marks, '$[#]', json(?))", []any{mark{Position: m.Position, At: now, State: string(m.To), Cause: orNull(m.Cause), Doubt: m.Doubt}.text()}
+	if m.LeftOut > 0 {
+		marks, args = "json_insert(marks, '$[#]', json(?), '$[#]', json(?))", append([]any{mark{Position: m.Position - 1, At: now, Bytes: m.LeftOut}.text()}, args...)
+	}
+	sql := "UPDATE gleipnir_runs SET marks = " + marks + ", state = ?, cause = ?, updated_at = ?, ended_at = ?, exit_status = ?" +
+		" WHERE tenant_id = ? AND id = ? AND state = ?"
+	args = append(args, string(m.To), orNull(m.Cause), now, endedAt, m.ExitStatus, s.Tenant, m.Run, string(m.From))
+	if m.From != domain.Queued {
+		sql, args = sql+" AND "+under, append(args, s.number(m.On)...)
+	}
+	if m.Copy != "" {
+		sql, args = sql+" AND "+speaks, append(args, s.Tenant, m.On.Member, m.Copy)
+	}
+	stmts := []rq.Stmt{{SQL: sql, Args: args}}
+	if m.To.Ended() && m.From != domain.Queued {
+		stmts = append(stmts, rq.Stmt{SQL: "UPDATE gleipnir_placements SET state = ?, ended_at = ? WHERE tenant_id = ? AND round = ? AND position = ?" +
+			" AND run_id = ? AND member_id = ? AND state = ? AND EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ?)",
+			Args: append(append([]any{string(domain.PlacementEnded), now}, s.number(m.On)...), string(domain.Placed), s.Tenant, m.Run, string(m.To))})
+	}
+	done, err := s.DB.Exec(ctx, stmts...)
 	if err != nil {
 		return err
 	}
@@ -171,20 +192,24 @@ func (s *Store) Move(ctx context.Context, m Move) error {
 		return nil
 	}
 	// The first of two sendings may have done it.
-	if err := s.holds(ctx, m.Run, m.Next, m.To); !errors.Is(err, ErrMoved) {
-		return err
+	if m.From == domain.Queued {
+		return s.is(ctx, m.Run, m.To)
 	}
-	if err := s.holds(ctx, m.Run, m.Follower, m.From); err != nil {
-		return err
-	}
-	return ErrTaken
+	return s.holds(ctx, m.On, m.To)
 }
 
-// holds answers nil if the run is in the state and follower drives it, and ErrMoved if not.
-func (s *Store) holds(ctx context.Context, run, follower string, state domain.State) error {
+// holds answers nil if the run is in the state and placed so, and ErrMoved if not.
+func (s *Store) holds(ctx context.Context, p domain.Placement, state domain.State) error {
+	return s.is(ctx, p.Run, state, rq.Stmt{SQL: under, Args: s.number(p)})
+}
+
+func (s *Store) is(ctx context.Context, run string, state domain.State, also ...rq.Stmt) error {
+	sql, args := "SELECT COUNT(*) FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ?", []any{s.Tenant, run, string(state)}
+	for _, a := range also {
+		sql, args = sql+" AND "+a.SQL, append(args, a.Args...)
+	}
 	var n int64
-	if err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ?" +
-		" AND follower IS ?", Args: []any{s.Tenant, run, string(state), orNull(follower)}}, &n); err != nil {
+	if err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: sql, Args: args}, &n); err != nil {
 		return err
 	}
 	if n != 1 {
@@ -193,7 +218,7 @@ func (s *Store) holds(ctx context.Context, run, follower string, state domain.St
 	return nil
 }
 
-// AskStop ends a run that nobody drives yet, and asks the follower of another one to stop it. A repeat changes nothing.
+// AskStop ends a run that waits in the queue, and asks the member that has another one to stop it. A repeat changes nothing.
 func (s *Store) AskStop(ctx context.Context, run domain.Run, cause string) error {
 	if run.State.Ended() {
 		return nil

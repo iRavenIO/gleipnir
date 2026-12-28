@@ -16,7 +16,6 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/result"
-	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/testkit"
 )
@@ -46,7 +45,7 @@ func waiting(s domain.State) bool { return s == domain.Waiting }
 func TestFollow_StartsWithTheLastPart_AndKeepsTheResult(t *testing.T) {
 	b := open(t)
 	b.server.Twice(true)
-	stop := b.run(b.follower("cpy_a"))
+	stop := b.run(b.member("cpy_a"))
 	id := b.waits("abcdef", "report", "logs/a")
 	b.until(id, waiting)
 	b.send(id, 0, "abc")
@@ -74,15 +73,15 @@ func TestFollow_StartsWithTheLastPart_AndKeepsTheResult(t *testing.T) {
 }
 
 func TestFollow_InputsThatDoNotCome(t *testing.T) {
-	for name, set := range map[string]func(*Follower){
-		"no part for too long": func(f *Follower) { f.Patience = 50 * time.Millisecond },
-		"not whole in time":    func(f *Follower) { f.InputsIn = 50 * time.Millisecond },
+	for name, set := range map[string]func(*Member){
+		"no part for too long": func(f *Member) { f.Patience = 50 * time.Millisecond },
+		"not whole in time":    func(f *Member) { f.InputsIn = 50 * time.Millisecond },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := open(t)
 			id := b.waits("abcdef")
 			b.send(id, 0, "abc")
-			f := b.follower("cpy_a")
+			f := b.member("cpy_a")
 			set(f)
 			b.run(f)
 			end, cause := b.ended(id)
@@ -95,7 +94,7 @@ func TestFollow_InputsThatDoNotCome(t *testing.T) {
 
 func TestFollow_AnotherDigest_FailsTheRun(t *testing.T) {
 	b := open(t)
-	b.run(b.follower("cpy_a"))
+	b.run(b.member("cpy_a"))
 	id := b.waits("abcdef")
 	b.send(id, 0, "abcdeX")
 	end, cause := b.ended(id)
@@ -106,7 +105,7 @@ func TestFollow_AnotherDigest_FailsTheRun(t *testing.T) {
 // A run that waits for its inputs holds up no other, and it can be stopped.
 func TestFollow_WaitingTakesNoSlot(t *testing.T) {
 	b := open(t)
-	f := b.follower("cpy_a")
+	f := b.member("cpy_a")
 	f.AtOnce = 1
 	stop := b.run(f)
 	one, two := b.waits("abc"), b.waits("abc")
@@ -139,7 +138,7 @@ func TestFollow_ResultThatCannotBeKept_FailsTheRun(t *testing.T) {
 	} {
 		b := open(t)
 		b.place.refuse = why
-		b.run(b.follower("cpy_a"))
+		b.run(b.member("cpy_a"))
 		id := b.queue(60, "exit", "0")
 		end, got := b.ended(id)
 		require.Equal(t, domain.Failed, end)
@@ -147,33 +146,52 @@ func TestFollow_ResultThatCannotBeKept_FailsTheRun(t *testing.T) {
 	}
 }
 
-// The end of a run does not depend on the object store: what it does not take becomes a gap.
+// The end of a run does not depend on the object store: what it does not take is left out.
 func TestFollow_ObjectStoreAway_LeavesAGap(t *testing.T) {
 	b := open(t)
 	b.files.Down(true)
-	f := b.follower("cpy_a")
+	f := b.member("cpy_a")
 	f.OutputIn = 10 * time.Millisecond
 	b.run(f)
-	id := b.queue(3600, "say", strconv.Itoa(inStore+block+7))
+	id := b.queue(3600, "say", strconv.Itoa(first+block+7))
 	end, _ := b.ended(id)
 	require.Equal(t, domain.Completed, end, "the empty patch needs no object")
-	events, err := b.store.Events(t.Context(), id, 0, 200)
-	require.NoError(t, err)
-	var said, gap int64
-	for _, e := range events {
-		require.False(t, e.InStore)
-		said += int64(len(e.Data))
-		if e.Type == domain.EventGap {
-			gap += e.Bytes
-		}
+	b.files.Down(false)
+	require.Empty(t, b.files.Keys())
+	events := b.events(id, 0)
+	require.Len(t, b.states(id), 6)
+	var gap int64
+	for _, e := range events[4 : len(events)-2] {
+		require.Equal(t, domain.EventGap, e.Type)
+		gap += e.Bytes
 	}
-	require.EqualValues(t, inStore, said)
-	require.EqualValues(t, block+7, gap)
+	require.EqualValues(t, first+block+7, gap)
+}
+
+// The object store keeps output, and its answers are lost. Whoever read that output finds the end
+// behind it.
+func TestFollow_AnswerOfTheObjectStoreLost(t *testing.T) {
+	b := open(t)
+	m := b.member("cpy_a")
+	m.OutputIn = 10 * time.Millisecond
+	b.files.Lose(1 << 30)
+	b.run(m)
+	id := b.queue(3600, "mix", "20", "hold")
+	for len(b.events(id, 23)) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(b.place.free)
+	b.ended(id)
+	after := b.events(id, 24)
+	require.Len(t, after, 2)
+	require.Equal(t, domain.Ending, after[0].State)
+	require.EqualValues(t, 25, after[0].Position)
+	require.Len(t, b.states(id), 6)
 }
 
 func TestFollow_ObjectStoreAwayForAWhile_NothingIsLost(t *testing.T) {
 	b := open(t)
-	b.run(b.follower("cpy_a"))
+	b.run(b.member("cpy_a"))
 	id := b.waits("abcdef", "report")
 	b.until(id, waiting)
 	b.send(id, 0, "abcdef")
@@ -187,7 +205,7 @@ func TestFollow_ObjectStoreAwayForAWhile_NothingIsLost(t *testing.T) {
 
 func TestFollow_OutputsOverTheLimit_LeaveThePatch(t *testing.T) {
 	b := open(t)
-	b.run(b.follower("cpy_a"))
+	b.run(b.member("cpy_a"))
 	id := b.create(domain.Run{Command: []string{"exit", "0"}, Outputs: []string{"report", "huge"}})
 	end, cause := b.ended(id)
 	require.Equal(t, domain.Failed, end)
@@ -198,18 +216,15 @@ func TestFollow_OutputsOverTheLimit_LeaveThePatch(t *testing.T) {
 	require.Equal(t, domain.PatchPart, parts[0].Name)
 }
 
-// With all places for waiting runs taken, the other runs go on and those of a lost follower get their end.
+// With all places for waiting runs taken, the other runs go on.
 func TestFollow_ManyWaiting_HoldUpNoOther(t *testing.T) {
 	b := open(t)
-	f := b.follower("cpy_a")
+	f := b.member("cpy_a")
 	f.waiting = mostWaiting
-	one, lost, plain := b.waits("abc"), b.queue(3600, "sleep"), b.queue(3600, "exit", "0")
-	require.NoError(t, b.store.Move(t.Context(), store.Move{Run: lost, From: domain.Queued, To: domain.Preparing, Next: "cpy_gone", Position: 2}))
+	one, plain := b.waits("abc"), b.queue(3600, "exit", "0")
 	stop := b.run(f)
 	end, _ := b.ended(plain)
 	require.Equal(t, domain.Completed, end)
-	end, _ = b.ended(lost)
-	require.Equal(t, domain.Interrupted, end)
 	stop()
 	r, err := b.store.Run(t.Context(), "usr_a", one)
 	require.NoError(t, err)
@@ -220,9 +235,9 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	b := open(t)
 	clk := testkit.Clock(time.Now())
 	b.store.Clock = clk
-	f := b.follower("cpy_a")
+	f := b.member("cpy_a")
 	stop := b.run(f)
-	id := b.create(domain.Run{Command: []string{"say", strconv.Itoa(inStore + 9)}, Outputs: []string{"report"}})
+	id := b.create(domain.Run{Command: []string{"say", strconv.Itoa(first + 9)}, Outputs: []string{"report"}})
 	b.ended(id)
 	stop()
 	set := domain.Set{ID: ids.New("set"), Owner: "usr_a", Inputs: domain.Inputs{Workspace: &domain.Upload{Bytes: 1}}}
@@ -231,7 +246,7 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	b.send(set.ID, 0, "a")
 	// A run of the set ended with the others, and its files stay until the set has ended for so long.
 	stop = b.run(f)
-	of := b.create(domain.Run{Command: []string{"say", strconv.Itoa(inStore + 9)}, Outputs: []string{"report"}, Set: set.ID})
+	of := b.create(domain.Run{Command: []string{"say", strconv.Itoa(first + 9)}, Outputs: []string{"report"}, Set: set.ID})
 	b.ended(of)
 	stop()
 	keys := len(b.files.Keys())
@@ -241,28 +256,33 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	clk.Add(domain.KeepFiles)
 	require.NoError(t, f.cleanOnce(t.Context()))
 	left := b.files.Keys()
-	require.Len(t, left, keys-2, "those of the run that belongs to no set are gone")
+	require.Len(t, left, keys-1, "the result of the run that belongs to no set is gone")
 	for _, k := range left {
-		require.True(t, strings.HasPrefix(k, "sets/"+set.ID+"/"), k)
+		require.True(t, strings.HasPrefix(k, "sets/"+set.ID+"/") || strings.HasPrefix(k, "runs/"+id+"/output/"), k)
 	}
 	clk.Add(time.Minute)
 	b.files.Down(true)
 	require.Error(t, f.cleanOnce(t.Context()))
 	b.files.Down(false)
 	require.NoError(t, f.cleanOnce(t.Context()))
-	require.Empty(t, b.files.Keys())
+	for _, k := range b.files.Keys() {
+		require.Contains(t, k, "/output/")
+	}
 	old, err := b.store.WithOldFiles(t.Context(), 10)
 	require.NoError(t, err)
 	require.Empty(t, old)
-	events, err := b.store.Events(t.Context(), id, 0, 200)
-	require.NoError(t, err)
+	events := b.events(id, 0)
+	var said int
+	for _, e := range events {
+		said += len(e.Data)
+	}
+	require.Equal(t, first, said, "the first output stays")
 	require.Equal(t, domain.EventGap, events[len(events)-3].Type)
 	require.EqualValues(t, 9, events[len(events)-3].Bytes)
 	b.states(id)
 	parts, err := b.store.Result(t.Context(), of)
 	require.NoError(t, err)
 	require.Empty(t, parts)
-	events, err = b.store.Events(t.Context(), of, 0, 200)
-	require.NoError(t, err)
+	events = b.events(of, 0)
 	require.Equal(t, domain.EventGap, events[len(events)-3].Type)
 }

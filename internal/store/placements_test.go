@@ -154,9 +154,8 @@ func TestRestored_ManyRuns(t *testing.T) {
 	for from := 1; from < 650; from += 50 {
 		_, err := s.DB.Exec(t.Context(), rq.Stmt{SQL: "WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i + 1 FROM n WHERE i < ?)" +
 			" INSERT INTO gleipnir_runs (id, owner, kind, level, image, command, limits, inputs, outputs, place, state, idempotency_key, request_hash," +
-			" tenant_id, created_at, updated_at) SELECT printf('run_%026d', i), owner, kind, level, image, '[\"' || hex(zeroblob(60000)) || '\"]', limits, inputs," +
-			" outputs, place, state, 'copy' || i, request_hash, tenant_id, created_at, updated_at FROM gleipnir_runs, n WHERE id = ?", Args: []any{from, from + 49, made[0]}},
-			rq.Stmt{SQL: "INSERT INTO gleipnir_events (run_id, position, happened_at, type, state) SELECT id, 1, 1, 'state', 'queued' FROM gleipnir_runs WHERE true ON CONFLICT DO NOTHING"})
+			" tenant_id, created_at, updated_at, marks) SELECT printf('run_%026d', i), owner, kind, level, image, '[\"' || hex(zeroblob(60000)) || '\"]', limits, inputs," +
+			" outputs, place, state, 'copy' || i, request_hash, tenant_id, created_at, updated_at, marks FROM gleipnir_runs, n WHERE id = ?", Args: []any{from, from + 49, made[0]}})
 		require.NoError(t, err)
 	}
 	l.Seen = store.Count{Life: "lif_other", N: 1}
@@ -169,9 +168,29 @@ func TestRestored_ManyRuns(t *testing.T) {
 	require.NoError(t, err)
 	var ended, events int64
 	require.NoError(t, s.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT (SELECT COUNT(*) FROM gleipnir_runs WHERE state = 'interrupted')," +
-		" (SELECT COUNT(*) FROM gleipnir_events WHERE state = 'interrupted')"}, &ended, &events))
+		" (SELECT COUNT(*) FROM gleipnir_runs, json_each(marks) WHERE value ->> 'state' = 'interrupted' AND value ->> 'position' = 2)"}, &ended, &events))
 	require.EqualValues(t, 649, ended)
 	require.EqualValues(t, 649, events)
+}
+
+// How much output a run has that was running is not known here, so its last event stands behind all of it.
+func TestRestored_ARunningRun(t *testing.T) {
+	s, l, made := led(t, 1)
+	_, err := s.DB.Exec(t.Context(), rq.Stmt{SQL: `UPDATE gleipnir_runs SET state = 'running', marks = json_insert(marks, '$[#]', json('{"position":4,"state":"running"}'))`})
+	require.NoError(t, err)
+	_, _, err = s.Take(t.Context(), l, "tak_a", 1)
+	require.NoError(t, err)
+	l.Seen = store.Count{Life: "lif_other", N: 1}
+	_, _, err = s.Take(t.Context(), l, "tak_b", 1)
+	var life store.Restore
+	require.ErrorAs(t, err, &life)
+	_, _, err = s.Restored(t.Context(), l, life, store.Held{Ended: made, Since: 1})
+	require.NoError(t, err)
+	log, err := s.Log(t.Context(), made[0])
+	require.NoError(t, err)
+	require.Len(t, log.Marks, 3)
+	require.Equal(t, domain.Interrupted, log.Marks[2].State)
+	require.Zero(t, log.Marks[2].Position)
 }
 
 // Runs that ended count for no owner, and those that run do.

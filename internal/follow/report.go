@@ -26,7 +26,7 @@ func (t *trip) planned(ctx context.Context) (io.ReadCloser, error) { return t.wi
 
 // reported is the folder of a set with what its lines gave, in the folder lines.
 func (t *trip) reported(ctx context.Context) (io.ReadCloser, error) {
-	lines, err := t.f.Store.LineEnds(ctx, t.run.Set)
+	lines, err := t.m.Store.LineEnds(ctx, t.run.Set)
 	if err != nil {
 		return nil, errFetch
 	}
@@ -75,7 +75,7 @@ func (t *trip) line(ctx context.Context, out *tar.Writer, l domain.LineEnd) erro
 		if p.Bytes == 0 {
 			continue
 		}
-		r, err := t.f.Files.Get(ctx, files.Result(files.OfRun(domain.Run{ID: l.Run, Set: t.run.Set}), p.Number))
+		r, err := t.m.Files.Get(ctx, files.Result(files.OfRun(domain.Run{ID: l.Run, Set: t.run.Set}), p.Number))
 		if err != nil {
 			return errFetch
 		}

@@ -192,11 +192,38 @@ type Event struct {
 	State        State
 	Cause        *string
 	Stream       string
-	// InStore says that Data goes to the object store, or lies there. Bytes is the length then, and the number of bytes
-	// that were left out for a gap.
-	InStore bool
-	Data    []byte
-	Bytes   int64
+	// Block says that Data is output behind the first of the run. It becomes a gap when the files of the run are removed.
+	Block bool
+	Data  []byte
+	// Bytes is how many bytes were left out, for a gap.
+	Bytes int64
+}
+
+// Log is what the database knows of the events of a run: the changes of its state, a gap at the end of its output if there is one,
+// and the number under which its output is kept. A mark with the position 0 stands behind all output.
+type Log struct {
+	Marks  []Event
+	Number PlaceNumber
+	// Doubt is the last output, if nobody knows whether the object store took it.
+	Doubt *Doubt
+	// Unmoved says that output of an older release is not in the object store yet.
+	Unmoved bool
+}
+
+// Doubt is output that was sent to the object store without an answer. Its events keep their positions, whether it is there or not.
+type Doubt struct {
+	First  int64 `json:"first"`
+	Events int64 `json:"events"`
+	Bytes  int64 `json:"bytes"`
+}
+
+// Gap stands in for the event at a position if the output is not there. Together the gaps have all its bytes.
+func (d Doubt) Gap(position, at int64) Event {
+	e := Event{Position: position, At: at, Type: EventGap, Bytes: 1}
+	if position == d.First {
+		e.Bytes = d.Bytes - d.Events + 1
+	}
+	return e
 }
 
 // InputPart is one part of an input that arrived. Object is where its bytes lie.
