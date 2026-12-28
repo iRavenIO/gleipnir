@@ -1,0 +1,86 @@
+// Package api holds the routes of the service api.
+package api
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/odin/pkg/authz"
+	"github.com/iRavenIO/odin/pkg/credential"
+	"github.com/iRavenIO/odin/pkg/errs"
+)
+
+// The permissions of who runs something. Each reaches the caller's own runs only.
+const (
+	MayCreate  = "gleipnir.run.create"
+	MayRead    = "gleipnir.run.read"
+	MayControl = "gleipnir.run.control"
+)
+
+// Handlers answers the routes.
+type Handlers struct{ Store *store.Store }
+
+// Routes registers the routes.
+func (h *Handlers) Routes(rt *authz.Router) {
+	rt.Handle("POST /gleipnir/v1/runs", h.create, authz.Rule{Permission: MayCreate})
+	rt.Handle("GET /gleipnir/v1/runs", h.list, authz.Rule{Permission: MayRead})
+	rt.Handle("GET /gleipnir/v1/runs/{id}", h.read, authz.Rule{Permission: MayRead})
+	rt.Handle("POST /gleipnir/v1/runs/{id}/stop", h.stop, authz.Rule{Permission: MayControl})
+	rt.Handle("GET /gleipnir/v1/runs/{id}/events", h.events, authz.Rule{Permission: MayRead})
+}
+
+// owner is whom the runs of a caller belong to: the user, or the key itself when it acts for nobody. A key that acts for
+// a user opens no more than the user's role does.
+func owner(r *http.Request, permission string) (string, error) {
+	c := credential.From(r.Context())
+	switch {
+	case c.Kind == credential.User && c.User != "":
+		return c.User, nil
+	case c.Kind == credential.Key && c.User == "" && c.Key != "":
+		return c.Key, nil
+	case c.Kind == credential.Key && c.User != "" && authz.RoleHolds(c.ActingRole, permission):
+		return c.User, nil
+	}
+	return "", errs.New("forbidden")
+}
+
+func moment(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z07:00") }
+
+type run struct {
+	ID        string        `json:"id"`
+	Owner     string        `json:"owner"`
+	Kind      string        `json:"kind"`
+	Level     string        `json:"level"`
+	Image     string        `json:"image"`
+	Command   []string      `json:"command"`
+	Limits    domain.Limits `json:"limits"`
+	Place     string        `json:"place"`
+	State     domain.State  `json:"state"`
+	Cause     *string       `json:"cause"`
+	CreatedAt string        `json:"created_at"`
+	EndedAt   *string       `json:"ended_at"`
+}
+
+func show(r domain.Run) run {
+	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, Level: r.Level, Image: r.Image, Command: r.Command, Limits: r.Limits,
+		Place: r.Place, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
+	if r.EndedAt != nil {
+		at := moment(*r.EndedAt)
+		out.EndedAt = &at
+	}
+	return out
+}
+
+// event has the fields of its type only.
+type event struct {
+	Position int64        `json:"position"`
+	At       string       `json:"at"`
+	Type     string       `json:"type"`
+	State    domain.State `json:"state,omitempty"`
+	Cause    *string      `json:"cause,omitempty"`
+	Stream   string       `json:"stream,omitempty"`
+	Data     []byte       `json:"data,omitempty"`
+	Bytes    int64        `json:"bytes,omitempty"`
+}
