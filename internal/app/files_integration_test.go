@@ -120,7 +120,7 @@ func TestObjects_LargeUploadAgain_IsWhole(t *testing.T) {
 		require.NoError(t, err)
 	}
 	const size = 40 << 20
-	key := files.Result("run_a", 0)
+	key := files.Result(files.Of("run_a"), 0)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	require.Error(t, objects.Put(ctx, key, half{f, stop}, size))

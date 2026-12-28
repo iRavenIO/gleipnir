@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 
+	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/ids"
 )
@@ -18,7 +19,15 @@ type Store interface {
 	List(ctx context.Context, prefix, after string) ([]blob.Object, error)
 }
 
-// Of is the folder of all files of a run or a set.
+// OfRun is the folder of all files of a run. That of a run of a set lies in the folder of the set.
+func OfRun(r domain.Run) string {
+	if r.Set != "" {
+		return Of(r.Set) + Of(r.ID)
+	}
+	return Of(r.ID)
+}
+
+// Of is the folder of all files of a set, or of a run that belongs to none.
 func Of(id string) string {
 	if ids.Valid(id, "set") {
 		return "sets/" + id + "/"
@@ -26,16 +35,16 @@ func Of(id string) string {
 	return "runs/" + id + "/"
 }
 
-// Input is the folder of the parts of an input of a run or a set.
-func Input(id, input string) string { return Of(id) + "inputs/" + input + "/" }
+// Input is the folder of the parts of an input, in the folder of a run or a set.
+func Input(of, input string) string { return of + "inputs/" + input + "/" }
 
-// Output is the output that the event at a position holds.
-func Output(run string, position int64) string {
-	return Of(run) + "output/" + strconv.FormatInt(position, 10)
+// Output is the output that the event at a position holds, in the folder of a run.
+func Output(of string, position int64) string {
+	return of + "output/" + strconv.FormatInt(position, 10)
 }
 
-// Result is a part of the result, by its number, since its name is the caller's text.
-func Result(run string, number int) string { return Of(run) + "result/" + strconv.Itoa(number) }
+// Result is a part of the result, in the folder of a run, by its number, since its name is the caller's text.
+func Result(of string, number int) string { return of + "result/" + strconv.Itoa(number) }
 
 // RemoveAll removes everything whose key begins with prefix.
 func RemoveAll(ctx context.Context, s Store, prefix string) error {

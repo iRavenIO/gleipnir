@@ -8,7 +8,7 @@ All Go code of Gleipnir except the program and the migrations. Go lets no other 
 | `domain` | the types and rules of a run and a set, with no store and no HTTP |
 | `api` | the routes |
 | `follow` | drives runs from the queue to their end |
-| `sets` | drives sets: the plan, then its lines. It makes ordinary runs and knows nothing of places |
+| `sets` | drives sets: the plan, its lines, then the report. It makes ordinary runs and knows nothing of places |
 | `place` | what a place must be able to do; `place/fake` is the one for tests |
 | `store` | every SQL statement |
 | `files` | where the files of a run or a set lie in the object store |

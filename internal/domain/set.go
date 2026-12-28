@@ -6,14 +6,26 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/iRavenIO/aviary/go/link"
 )
 
 const (
 	// KindFlow is a set that runs a folder with a workflow: one scenario of it, or all.
 	KindFlow = "flow"
+	// ReportFile is the named output in which an adapter gives the report.
+	ReportFile = "report.json"
+	// LinesFolder is where the run of the report finds a folder for each line, and EndFile says there how the line ended.
+	LinesFolder = "lines"
+	EndFile     = "end.json"
+	// ReportLine is the number of the report, behind that of every line.
+	ReportLine = mostLines + 1
+	// MostSetOutput is how large one named output of a run of a set may be.
+	MostSetOutput = 64 << 20
 	// PlanFile is the named output in which an adapter lists the lines.
 	PlanFile = "plan.json"
 	// MostPlanBytes is how large a plan may be.
@@ -29,6 +41,8 @@ const (
 
 	mostLines    = 1000
 	mostScenario = 200
+	// mostLineOutputs is how many named outputs a line may have.
+	mostLineOutputs = 20
 )
 
 // SetState is a state of a set.
@@ -38,6 +52,7 @@ type SetState string
 const (
 	SetPlanning    SetState = "planning"
 	SetRunning     SetState = "running"
+	SetReporting   SetState = "reporting"
 	SetCompleted   SetState = "completed"
 	SetFailed      SetState = "failed"
 	SetInterrupted SetState = "interrupted"
@@ -110,7 +125,7 @@ type Set struct {
 	EndedAt                                   *int64
 }
 
-// Line is one line of a set, or its plan, which has the number 0 and no name. Run is empty before the line has one.
+// Line is one line of a set, or its plan, which has the number 0 and no name, or its report with ReportLine. Run is empty before the line has one.
 type Line struct {
 	Number int
 	Name   string
@@ -119,10 +134,18 @@ type Line struct {
 	Run    string
 }
 
+// LineEnd is what the report learns of a line. Outputs has no patch.
+type LineEnd struct {
+	Line
+	ExitStatus *int64
+	Outputs    []ResultPart
+}
+
 // PlanLine is what a plan says of one line.
 type PlanLine struct {
 	Name    string
 	Command []string
+	Outputs []string
 }
 
 // The rules of a plan.
@@ -136,6 +159,7 @@ var planRules = map[string]string{
 	"too_many_lines":    "it has more than 1,000 lines",
 	"line_name":         "the name of a line is not 1 to 64 characters of a-z, 0-9, - and _",
 	"line_twice":        "two lines have one name",
+	"line_outputs":      "a line has more than 20 outputs, or one whose name is not allowed",
 	"line_command":      "a line has no command, or one that is not allowed",
 }
 
@@ -148,12 +172,22 @@ func (e *PlanError) Error() string {
 
 var lineName = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 
+// lineOutputsAllowed also keeps the place of the end.json in the folder of the line, and asks whether the run of the report
+// can have the output there.
+func lineOutputsAllowed(line string, names []string) bool {
+	return len(names) <= mostLineOutputs && outputsAllowed(names) && !slices.ContainsFunc(names, func(n string) bool {
+		first, _, _ := strings.Cut(n, "/")
+		return strings.EqualFold(first, EndFile) || !link.ValidPath(LinesFolder+"/"+line+"/"+n)
+	})
+}
+
 // ReadPlan reads a plan.json. The error of a plan that breaks a rule is a *PlanError.
 func ReadPlan(b []byte) ([]PlanLine, error) {
 	var plan struct {
 		Lines []struct {
 			Name    string          `json:"name"`
 			Command []string        `json:"command"`
+			Outputs []string        `json:"outputs"`
 			Needs   json.RawMessage `json:"needs"`
 		} `json:"lines"`
 	}
@@ -189,9 +223,11 @@ func ReadPlan(b []byte) ([]PlanLine, error) {
 			return nil, &PlanError{"line_twice"}
 		case !commandAllowed(l.Command):
 			return nil, &PlanError{"line_command"}
+		case !lineOutputsAllowed(l.Name, l.Outputs):
+			return nil, &PlanError{"line_outputs"}
 		}
 		seen[l.Name] = true
-		out[i] = PlanLine{l.Name, l.Command}
+		out[i] = PlanLine{l.Name, l.Command, l.Outputs}
 	}
 	return out, nil
 }

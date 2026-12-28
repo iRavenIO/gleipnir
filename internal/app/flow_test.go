@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,11 +71,14 @@ func (f *flows) follow() (stop func()) {
 	return stop
 }
 
-func (f *flows) create(scenario, scenarios string) string {
+func (f *flows) create(scenario, scenarios string, more ...string) string {
 	f.t.Helper()
 	t := f.t
 	folder := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(folder, "scenarios.txt"), []byte(scenarios), 0o644))
+	for _, name := range more {
+		require.NoError(t, os.WriteFile(filepath.Join(folder, name), nil, 0o644))
+	}
 	var in bytes.Buffer
 	require.NoError(t, archive.Pack(&in, folder))
 	sum := sha256.Sum256(in.Bytes())
@@ -85,7 +89,7 @@ func (f *flows) create(scenario, scenarios string) string {
 	_, err = f.store.CreateSet(t.Context(), domain.Set{ID: id, Owner: "usr_a", Kind: "flow", Adapter: "stand-in", Scenario: scenario, Level: "normal",
 		Limits: domain.Limits{TimeSeconds: 3600}, Place: at.ID, Inputs: domain.Inputs{Workspace: &domain.Upload{Bytes: size, SHA256: hex.EncodeToString(sum[:])}}}, id, "")
 	require.NoError(t, err)
-	key := files.Input(id, domain.Workspace) + "0"
+	key := files.Input(files.Of(id), domain.Workspace) + "0"
 	require.NoError(t, f.files.Put(t.Context(), key, &in, size))
 	there, err := f.store.AddPart(t.Context(), id, domain.Workspace, domain.InputPart{Bytes: size, Object: key})
 	require.NoError(t, err)
@@ -103,7 +107,7 @@ func (f *flows) until(id string, is func(domain.Set, []domain.Line) bool) (domai
 		require.NoError(f.t, err)
 		running := 0
 		for _, l := range lines[1:] {
-			if l.State == domain.LineRunning {
+			if l.State == domain.LineRunning && l.Number != domain.ReportLine {
 				running++
 			}
 		}
@@ -117,9 +121,10 @@ func (f *flows) until(id string, is func(domain.Set, []domain.Line) bool) (domai
 
 func setEnded(s domain.Set, _ []domain.Line) bool { return s.State.Ended() }
 
-func (f *flows) patch(run string) string {
+// left reads a part of the result of a line.
+func (f *flows) left(set string, l domain.Line, number int) string {
 	f.t.Helper()
-	r, err := f.files.Get(f.t.Context(), files.Result(run, 0))
+	r, err := f.files.Get(f.t.Context(), files.Result(files.OfRun(domain.Run{ID: l.Run, Set: set}), number))
 	require.NoError(f.t, err)
 	var b bytes.Buffer
 	_, err = b.ReadFrom(r)
@@ -133,14 +138,19 @@ func TestFlow_OneScenarioAndAll(t *testing.T) {
 	const five = "a 0 0\nb 0 0\nc 0 0\nd 0 0\ne 0 0\n"
 	s, lines := f.until(f.create("c", five), setEnded)
 	require.Equal(t, domain.SetCompleted, s.State, "%v", s.Cause)
-	require.Len(t, lines, 2)
-	patch := f.patch(lines[1].Run)
+	require.Len(t, lines, 3)
+	patch := f.left(s.ID, lines[1], 0)
 	require.Contains(t, patch, "+the result of c\n")
-	require.Equal(t, 1, strings.Count(patch, "diff --git"), "a line gets the folder without what the plan left")
+	require.Equal(t, 2, strings.Count(patch, "diff --git"), "a line gets the folder without what the plan left")
 
 	s, lines = f.until(f.create("all", five), setEnded)
 	require.Equal(t, domain.SetCompleted, s.State, "%v", s.Cause)
-	require.Len(t, lines, 6)
+	require.Len(t, lines, 7)
+	want := make([]string, 5)
+	for i, name := range []string{"a", "b", "c", "d", "e"} {
+		want[i] = fmt.Sprintf(`{"line":{"name":"%s","end":"completed","cause":"The command ended with the status 0.","exit_status":0},"result":{"scenario":"%s"}}`, name, name)
+	}
+	require.JSONEq(t, `{"lines":[`+strings.Join(want, ",")+`]}`, f.left(s.ID, lines[6], 1))
 
 	s, lines = f.until(f.create("all", "a 0 0\nb 75 0\nc 3 0\nd 0 0\n"), setEnded)
 	require.Equal(t, domain.SetFailed, s.State)
@@ -148,9 +158,46 @@ func TestFlow_OneScenarioAndAll(t *testing.T) {
 	require.Equal(t, domain.WaitsCause, *lines[2].Cause)
 	require.Equal(t, "The command ended with the status 3.", *lines[3].Cause)
 	require.Equal(t, domain.LineCompleted, lines[4].State)
+	report := f.left(s.ID, lines[5], 1)
+	require.Contains(t, report, `{"name":"c","end":"failed","cause":"The command ended with the status 3.","exit_status":3}`)
+	require.Contains(t, report, `{"scenario":"c"}`, "what a line that failed gave is there")
 
 	s, _ = f.until(f.create("none of them", five), setEnded)
 	require.Equal(t, "The plan was refused by the rule plan_empty: it has no line.", *s.Cause)
+}
+
+func TestFlow_ReportFails_LinesStay(t *testing.T) {
+	f := openFlows(t)
+	f.follow()
+	s, lines := f.until(f.create("all", "a 0 0\n", "fail-report"), setEnded)
+	require.Equal(t, domain.SetFailed, s.State)
+	require.Equal(t, "The report failed. The command ended with the status 1.", *s.Cause)
+	require.Equal(t, domain.LineCompleted, lines[1].State)
+	require.Contains(t, f.left(s.ID, lines[1], 0), "+the result of a\n")
+}
+
+// follow is stopped right after the last line ended, wherever the set is then.
+func TestFlow_FollowStoppedAsTheLastLineEnds_OneReport(t *testing.T) {
+	f := openFlows(t)
+	stop := f.follow()
+	id := f.create("all", "a 0 0\n")
+	f.until(id, func(s domain.Set, l []domain.Line) bool {
+		if s.State == domain.SetReporting {
+			return true
+		}
+		if len(l) < 2 || l[1].Run == "" {
+			return false
+		}
+		r, err := f.store.Run(t.Context(), "usr_a", l[1].Run)
+		require.NoError(t, err)
+		return r.State.Ended()
+	})
+	stop()
+	f.follow()
+	f.until(id, setEnded)
+	runs, err := f.store.Runs(t.Context(), "usr_a", 0, "", 100)
+	require.NoError(t, err)
+	require.Len(t, runs, 3, "the plan, the line and one report")
 }
 
 func TestFlow_FollowStoppedInTheMidst_EachLineRanOnce(t *testing.T) {
@@ -173,7 +220,7 @@ func TestFlow_FollowStoppedInTheMidst_EachLineRanOnce(t *testing.T) {
 	require.Equal(t, domain.LineInterrupted, lines[2].State)
 	runs, err := f.store.Runs(t.Context(), "usr_a", 0, "", 100)
 	require.NoError(t, err)
-	require.Len(t, runs, 5, "the plan and four lines, each once")
+	require.Len(t, runs, 6, "the plan, four lines and the report, each once")
 }
 
 func TestFlow_Stop_EndsItsRuns(t *testing.T) {

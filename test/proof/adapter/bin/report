@@ -1,0 +1,18 @@
+#!/bin/sh
+# report
+# lines has a folder for each line, with its end.json and its result.json.
+set -eu
+between=
+{
+  printf '{"lines":['
+  for end in lines/*/end.json; do
+    result="${end%/*}/result.json"
+    printf '%s{"line":%s,"result":' "$between" "$(cat "$end")"
+    if [ -f "$result" ]; then cat "$result"; else printf null; fi
+    printf '}'
+    between=,
+  done
+  printf ']}\n'
+} > report.json
+# A folder with this file asks for a report that fails.
+[ ! -f fail-report ]

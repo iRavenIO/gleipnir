@@ -169,8 +169,8 @@ func (h *Handlers) stop(w http.ResponseWriter, r *http.Request) error {
 const pageBytes = 8 << 20
 
 // output reads the bytes of an event from the object store.
-func (h *Handlers) output(ctx context.Context, run string, e domain.Event) ([]byte, error) {
-	r, err := h.Files.Get(ctx, files.Output(run, e.Position))
+func (h *Handlers) output(ctx context.Context, run domain.Run, e domain.Event) ([]byte, error) {
+	r, err := h.Files.Get(ctx, files.Output(files.OfRun(run), e.Position))
 	if err != nil {
 		return nil, away(err)
 	}
@@ -208,7 +208,7 @@ func (h *Handlers) events(w http.ResponseWriter, r *http.Request) error {
 			break
 		}
 		if e.InStore {
-			if e.Data, err = h.output(r.Context(), found.ID, e); err != nil {
+			if e.Data, err = h.output(r.Context(), *found, e); err != nil {
 				return err
 			}
 			e.Bytes = 0

@@ -16,10 +16,16 @@ func many(n int) string {
 	return `{"lines":[` + strings.Join(lines, ",") + `]}`
 }
 
+func outputs(names ...string) string {
+	return `{"lines":[{"name":"a","command":["a"],"outputs":["` + strings.Join(names, `","`) + `"]}]}`
+}
+
 func TestReadPlan(t *testing.T) {
-	got, err := ReadPlan([]byte(`{"lines":[{"name":"a-1_b","command":["run","x"]},{"name":"b","command":["run"]}]}`))
+	got, err := ReadPlan([]byte(`{"lines":[{"name":"a-1_b","command":["run","x"],"outputs":["a.json","logs/end.json"]},{"name":"b","command":["run"]}]}`))
 	require.NoError(t, err)
-	require.Equal(t, []PlanLine{{"a-1_b", []string{"run", "x"}}, {"b", []string{"run"}}}, got)
+	require.Equal(t, []PlanLine{{"a-1_b", []string{"run", "x"}, []string{"a.json", "logs/end.json"}}, {"b", []string{"run"}, nil}}, got)
+	_, err = ReadPlan([]byte(outputs(strings.Repeat("a/", 125) + "a")))
+	require.NoError(t, err)
 	got, err = ReadPlan([]byte(many(1000)))
 	require.NoError(t, err)
 	require.Len(t, got, 1000)
@@ -35,6 +41,8 @@ func TestReadPlan(t *testing.T) {
 		{"line_name", `{"lines":[{"name":"` + strings.Repeat("a", 65) + `","command":["a"]}]}`}, {"line_name", `{"lines":[{"name":"a\n","command":["a"]}]}`},
 		{"line_twice", `{"lines":[{"name":"a","command":["a"]},{"name":"a","command":["b"]}]}`},
 		{"line_command", `{"lines":[{"name":"a"}]}`}, {"line_command", `{"lines":[{"name":"a","command":[]}]}`},
+		{"line_outputs", outputs("end.json")}, {"line_outputs", outputs("END.json/a")}, {"line_outputs", outputs("../a")}, {"line_outputs", outputs("patch")},
+		{"line_outputs", outputs(strings.Repeat("a/", 126) + "a")}, {"line_outputs", outputs("a", "a")}, {"line_outputs", outputs(strings.Split("abcdefghijklmnopqrstu", "")...)},
 	} {
 		_, err := ReadPlan([]byte(c[1]))
 		var broken *PlanError

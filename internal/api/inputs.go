@@ -133,7 +133,7 @@ func (h *Handlers) take(w http.ResponseWriter, r *http.Request, t taker) error {
 	}
 	sum := sha256.New()
 	p := domain.InputPart{Position: position, Bytes: size,
-		Object: files.Input(t.id, domain.Workspace) + strconv.FormatInt(position, 10) + "-" + ids.New("prt")}
+		Object: files.Input(files.Of(t.id), domain.Workspace) + strconv.FormatInt(position, 10) + "-" + ids.New("prt")}
 	if err := h.Files.Put(r.Context(), p.Object, io.TeeReader(r.Body, sum), size); err != nil {
 		return err
 	}

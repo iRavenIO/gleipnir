@@ -86,7 +86,7 @@ func (b *bench) queued() []domain.Run {
 }
 
 // ends drives a queued run to its end, as a follower does. plan, if there is one, is what it leaves.
-func (b *bench) ends(r domain.Run, end domain.State, status int64, plan string) {
+func (b *bench) ends(r domain.Run, end domain.State, status int64, left string) {
 	b.t.Helper()
 	ctx := b.t.Context()
 	from, follower := domain.Queued, ""
@@ -94,15 +94,29 @@ func (b *bench) ends(r domain.Run, end domain.State, status int64, plan string) 
 		m := store.Move{Run: r.ID, From: from, To: to, Follower: follower, Next: "cpy_a", Position: int64(i) + 2}
 		if to == end {
 			m.Cause, m.ExitStatus = "An end.", &status
-			if plan != "" {
-				p := domain.ResultPart{Number: 1, Name: domain.PlanFile, Bytes: int64(len(plan))}
-				require.NoError(b.t, b.files.Put(ctx, files.Result(r.ID, 1), strings.NewReader(plan), p.Bytes))
+			if left != "" {
+				p := domain.ResultPart{Number: 1, Name: r.Outputs[0], Bytes: int64(len(left))}
+				require.NoError(b.t, b.files.Put(ctx, files.Result(files.OfRun(r), 1), strings.NewReader(left), p.Bytes))
 				require.NoError(b.t, b.store.KeepResult(ctx, r.ID, "cpy_a", []domain.ResultPart{{Name: "patch"}, p}))
 			}
 		}
 		require.NoError(b.t, b.store.Move(ctx, m))
 		from, follower = to, "cpy_a"
 	}
+}
+
+// reports ends the one run that a set whose lines have ended has in the queue: that of its report.
+func (b *bench) reports(id string, end domain.State, left string) {
+	b.t.Helper()
+	s, _ := b.set(id)
+	require.Equal(b.t, domain.SetReporting, s.State)
+	runs := b.queued()
+	require.Len(b.t, runs, 1)
+	require.True(b.t, runs[0].IsReport())
+	require.Equal(b.t, []string{"report"}, runs[0].Command)
+	require.Equal(b.t, []string{"report.json"}, runs[0].Outputs)
+	b.ends(runs[0], end, 0, left)
+	b.look()
 }
 
 func planOf(names ...string) string {
@@ -157,15 +171,16 @@ func TestSet_TwoLinesAtOnce_EachOnce(t *testing.T) {
 		}
 	}
 	b.look()
+	b.reports(id, domain.Completed, "{}")
 	require.Equal(t, map[string]int{"a": 1, "b": 1, "c": 1, "d": 1, "e": 1}, ran)
 	s, lines := b.set(id)
 	require.Equal(t, domain.SetCompleted, s.State)
 	require.Equal(t, "Every line ended well.", *s.Cause)
 	require.NotNil(t, s.EndedAt)
-	require.Len(t, lines, 6)
+	require.Len(t, lines, 7)
 	all, err := b.store.Runs(t.Context(), owner, 0, "", 100)
 	require.NoError(t, err)
-	require.Len(t, all, 6)
+	require.Len(t, all, 7)
 }
 
 func TestSet_HowLinesEnd(t *testing.T) {
@@ -183,6 +198,7 @@ func TestSet_HowLinesEnd(t *testing.T) {
 	require.Len(t, runs, 1, "a line that was interrupted is not run again")
 	b.ends(runs[0], domain.Completed, 0, "")
 	b.look()
+	b.reports(id, domain.Completed, "{}")
 	s, lines := b.set(id)
 	require.Equal(t, domain.SetFailed, s.State)
 	require.Equal(t, "1 of 3 lines failed, the first is asks.", *s.Cause)
@@ -193,6 +209,7 @@ func TestSet_HowLinesEnd(t *testing.T) {
 	id = b.planned("one")
 	b.ends(b.queued()[0], domain.Interrupted, 0, "")
 	b.look()
+	b.reports(id, domain.Completed, "{}")
 	s, _ = b.set(id)
 	require.Equal(t, domain.SetInterrupted, s.State)
 	require.Equal(t, "1 of 1 lines were interrupted, the first is one.", *s.Cause)
@@ -305,4 +322,57 @@ func TestSet_ObjectStoreAway_PlanIsReadLater(t *testing.T) {
 	b.files.Down(false)
 	b.look()
 	require.Len(t, b.queued(), 1)
+}
+
+func TestSet_HowTheReportEnds(t *testing.T) {
+	for _, c := range []struct {
+		line, report domain.State
+		left         string
+		want         domain.SetState
+		cause        string
+	}{
+		{domain.Completed, domain.Failed, "", domain.SetFailed, "The report failed. An end."},
+		{domain.Completed, domain.Completed, "", domain.SetFailed, "The report failed. The adapter gave no report.json."},
+		{domain.Completed, domain.Interrupted, "", domain.SetInterrupted, "The report was interrupted. An end."},
+		{domain.Failed, domain.Completed, "{}", domain.SetFailed, "1 of 1 lines failed, the first is a."},
+		{domain.Failed, domain.Failed, "", domain.SetFailed, "The report failed. An end. 1 of 1 lines failed, the first is a."},
+		{domain.Failed, domain.Interrupted, "", domain.SetFailed, "The report was interrupted. An end. 1 of 1 lines failed, the first is a."},
+	} {
+		b := open(t)
+		id := b.planned("a")
+		b.ends(b.queued()[0], c.line, 0, "")
+		b.look()
+		b.reports(id, c.report, c.left)
+		s, _ := b.set(id)
+		require.Equal(t, c.want, s.State, c.cause)
+		require.Equal(t, c.cause, *s.Cause)
+	}
+}
+
+func TestSet_StopWhileItReports(t *testing.T) {
+	b := open(t)
+	id := b.planned("a")
+	b.ends(b.queued()[0], domain.Completed, 0, "")
+	b.look()
+	require.Len(t, b.queued(), 1)
+	require.NoError(t, b.store.AskStopSet(t.Context(), id))
+	b.look()
+	b.look()
+	s, _ := b.set(id)
+	require.Equal(t, domain.SetInterrupted, s.State)
+	require.Equal(t, domain.StoppedSetCause, *s.Cause)
+	require.Empty(t, b.queued())
+}
+
+// The stop comes between the end of the last line and the report: there is none.
+func TestSet_StopBeforeTheReport_HasNone(t *testing.T) {
+	b := open(t)
+	id := b.planned("a")
+	b.ends(b.queued()[0], domain.Completed, 0, "")
+	require.NoError(t, b.store.AskStopSet(t.Context(), id))
+	require.NoError(t, b.store.BeginReport(t.Context(), id))
+	b.look()
+	s, lines := b.set(id)
+	require.Equal(t, domain.SetInterrupted, s.State)
+	require.Len(t, lines, 2)
 }

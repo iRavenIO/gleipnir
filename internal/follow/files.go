@@ -26,6 +26,7 @@ var (
 	errFiles   = errors.New("the object store does not answer")
 	errFetch   = errors.New("the folder could not be fetched")
 	errOutputs = errors.New("the named outputs are larger than the limit")
+	errOutput  = errors.New("a named output of a run of a set is larger than the limit")
 	errDigest  = errors.New("the bytes of the folder do not have the digest that was declared")
 )
 
@@ -160,7 +161,7 @@ func (t *trip) append(ctx context.Context, events []domain.Event) error {
 		if !e.InStore {
 			continue
 		}
-		if err := t.put(ctx, files.Output(t.run.ID, e.Position), bytes.NewReader(e.Data), int64(len(e.Data))); err != nil {
+		if err := t.put(ctx, files.Output(files.OfRun(t.run), e.Position), bytes.NewReader(e.Data), int64(len(e.Data))); err != nil {
 			return errFiles
 		}
 	}
@@ -194,8 +195,13 @@ func (t *trip) collect(work place.Work, why error) error {
 	defer cancel()
 	var parts []domain.ResultPart
 	left := int64(domain.MostOutputs)
+	var tooLarge error
 	err := work.Collect(ctx, t.run.Outputs, func(name string, size int64, r io.ReadSeeker) error {
 		if name != domain.PatchPart {
+			if t.run.Set != "" && size > domain.MostSetOutput {
+				tooLarge = errOutput // the others are kept
+				return nil
+			}
 			if left -= size; left < 0 {
 				return errOutputs
 			}
@@ -210,7 +216,7 @@ func (t *trip) collect(work place.Work, why error) error {
 		}
 		p := domain.ResultPart{Number: len(parts), Name: name, Bytes: size, SHA384: hex.EncodeToString(sum.Sum(nil))}
 		if size > 0 {
-			if err := t.offer(ctx, files.Result(t.run.ID, p.Number), r, size); err != nil {
+			if err := t.offer(ctx, files.Result(files.OfRun(t.run), p.Number), r, size); err != nil {
 				return err
 			}
 		}
@@ -223,8 +229,8 @@ func (t *trip) collect(work place.Work, why error) error {
 			return err
 		}
 	}
-	// What came before the outputs were too large is kept.
-	return errors.Join(err, t.write(ctx, func(ctx context.Context) error { return t.f.Store.KeepResult(ctx, t.run.ID, t.f.ID, parts) }))
+	// What came before the outputs were too large together is kept.
+	return errors.Join(err, tooLarge, t.write(ctx, func(ctx context.Context) error { return t.f.Store.KeepResult(ctx, t.run.ID, t.f.ID, parts) }))
 }
 
 // offer puts an object until the store takes it or ctx ends.

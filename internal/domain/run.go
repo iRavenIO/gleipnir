@@ -168,7 +168,13 @@ type Run struct {
 	EndedAt                       *int64
 	// ExitStatus is that of the command, if it ended by itself.
 	ExitStatus *int64
+	// Set is the set that the run belongs to, or empty, and Number its number there.
+	Set    string
+	Number int
 }
+
+// IsReport tells whether the run makes the report of a set.
+func (r Run) IsReport() bool { return r.Set != "" && r.Number == ReportLine }
 
 // The types of an event.
 const (
@@ -202,6 +208,16 @@ type InputPart struct {
 // NotArrived is the cause of what ended because its folder did not come.
 func NotArrived(have, declared int64) string {
 	return fmt.Sprintf("The folder did not arrive in time: %d of %d bytes came.", have, declared)
+}
+
+// Named finds a named output, or nil.
+func Named(parts []ResultPart, name string) *ResultPart {
+	for i, p := range parts {
+		if p.Name == name {
+			return &parts[i]
+		}
+	}
+	return nil
 }
 
 // ResultPart is the patch or a named output of a run. Number is its place in the object store.

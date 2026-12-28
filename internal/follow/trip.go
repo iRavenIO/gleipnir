@@ -47,7 +47,7 @@ func (f *Follower) follow(ctx context.Context, t *trip) {
 	t.state, t.position = domain.Preparing, 2
 	if t.run.Inputs.Workspace != nil {
 		// Nobody needs the archive after the run. What is left here goes with the other files of the run.
-		defer func() { _ = files.RemoveAll(t.here, f.Files, files.Input(t.run.ID, domain.Workspace)) }()
+		defer func() { _ = files.RemoveAll(t.here, f.Files, files.Input(files.OfRun(t.run), domain.Workspace)) }()
 		if !t.await(ctx) {
 			return
 		}
@@ -63,6 +63,9 @@ func (f *Follower) follow(ctx context.Context, t *trip) {
 	job := place.Job{Run: t.run.ID, Image: t.run.Image, Command: t.run.Command, Output: out.write}
 	if t.run.Inputs.Workspace != nil {
 		job.Workspace = t.workspace
+		if t.run.IsReport() {
+			job.Workspace = t.reported
+		}
 	}
 	work, err := f.Place.Start(ctx, job)
 	if why := context.Cause(ctx); err != nil && why != nil {
@@ -152,6 +155,8 @@ func (t *trip) watch(ctx context.Context, work place.Work, out *output) {
 		lost = " Its changes are larger than the limit and were not kept."
 	case errors.Is(err, errOutputs):
 		lost = " Its named outputs are larger than the limit together and were not all kept."
+	case errors.Is(err, errOutput):
+		lost = " A named output is larger than 64 MiB and was not kept."
 	default:
 		lost = " Its result could not be kept."
 	}

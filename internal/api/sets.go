@@ -33,6 +33,7 @@ type set struct {
 	Cause     *string         `json:"cause"`
 	Plan      line            `json:"plan"`
 	Lines     []line          `json:"lines"`
+	Report    *part           `json:"report"`
 	CreatedAt string          `json:"created_at"`
 	EndedAt   *string         `json:"ended_at"`
 }
@@ -54,13 +55,59 @@ func (h *Handlers) showSet(w http.ResponseWriter, r *http.Request, status int, s
 		if l.Run != "" {
 			v.Run = &l.Run
 		}
-		if l.Number == 0 {
+		switch l.Number {
+		case 0:
 			out.Plan = v
-		} else {
+		case domain.ReportLine:
+			p, err := h.reportOf(r, l)
+			if err != nil {
+				return err
+			}
+			if p != nil {
+				out.Report = &part{Bytes: p.Bytes, SHA384: p.SHA384}
+			}
+		default:
 			out.Lines = append(out.Lines, v)
 		}
 	}
 	return httpx.JSON(w, status, out)
+}
+
+// reportOf finds the report that a run gave, or nil. A run that was stopped or failed may have left half of one.
+func (h *Handlers) reportOf(r *http.Request, l domain.Line) (*domain.ResultPart, error) {
+	if l.State != domain.LineCompleted {
+		return nil, nil
+	}
+	parts, err := h.Store.Result(r.Context(), l.Run)
+	return domain.Named(parts, domain.ReportFile), err
+}
+
+// report answers with the report of a set, also when lines of it failed.
+func (h *Handlers) report(w http.ResponseWriter, r *http.Request) error {
+	found, err := h.ownSet(r, MayRead)
+	if err != nil {
+		return err
+	}
+	if h.removed(found.EndedAt) {
+		return errs.New("result_removed")
+	}
+	lines, err := h.Store.Lines(r.Context(), found.ID)
+	if err != nil {
+		return err
+	}
+	for _, l := range lines {
+		if l.Number != domain.ReportLine {
+			continue
+		}
+		p, err := h.reportOf(r, l)
+		if err != nil {
+			return err
+		}
+		if p != nil {
+			return h.send(w, r, domain.Run{ID: l.Run, Set: found.ID}, *p)
+		}
+	}
+	return errs.New("not_found")
 }
 
 func (h *Handlers) createSet(w http.ResponseWriter, r *http.Request) error {

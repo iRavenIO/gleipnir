@@ -59,7 +59,9 @@ func (s *setup) set(token, id string, is func(state string, lines []any) bool) m
 	}
 }
 
-func setIsOver(state string, _ []any) bool { return state != "planning" && state != "running" }
+func setIsOver(state string, _ []any) bool {
+	return state != "planning" && state != "running" && state != "reporting"
+}
 
 func TestSets_AllScenarios_AndARestart(t *testing.T) {
 	s := prepare(t)
@@ -76,6 +78,12 @@ func TestSets_AllScenarios_AndARestart(t *testing.T) {
 		require.Contains(t, s.result(me, l.(map[string]any)["run"].(string), "patch"), "+the result of "+l.(map[string]any)["name"].(string)+"\n")
 	}
 
+	res, report := s.raw(me, "GET", setsPath+"/"+out["id"].(string)+"/report", "", "")
+	require.Equal(t, 200, res)
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		require.Contains(t, string(report), `{"scenario":"`+name+`"}`)
+	}
+
 	_, before := s.call(me, "GET", runs+"?limit=200", "", "")
 	id := s.flow(me, "all", "a 0 0\nb 0 1000\nc 0 0\nd 0 0\n")
 	s.set(me, id, func(_ string, lines []any) bool {
@@ -90,5 +98,5 @@ func TestSets_AllScenarios_AndARestart(t *testing.T) {
 	out = s.set(me, id, setIsOver)
 	require.Equal(t, "interrupted", out["lines"].([]any)[1].(map[string]any)["state"])
 	_, after := s.call(me, "GET", runs+"?limit=200", "", "")
-	require.Len(t, after["runs"], len(before["runs"].([]any))+1+5, "a command, the plan, and four lines, each once")
+	require.Len(t, after["runs"], len(before["runs"].([]any))+1+6, "a command, the plan, four lines and the report, each once")
 }

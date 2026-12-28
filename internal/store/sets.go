@@ -56,9 +56,9 @@ func (s *Store) CreateSet(ctx context.Context, v domain.Set, key, hash string) (
 			" tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
 			Args: []any{v.ID, v.Owner, v.Kind, v.Adapter, v.Scenario, v.Level, string(limits), string(inputs), v.Place, string(domain.SetPlanning),
 				key, hash, s.Tenant, now, now}},
-		rq.Stmt{SQL: "INSERT INTO gleipnir_lines (set_id, number, name, command, state, created_at, updated_at)" +
-			" SELECT id, 0, '', ?, ?, ?, ? FROM gleipnir_sets WHERE id = ? ON CONFLICT DO NOTHING",
-			Args: []any{string(command), string(domain.LineWaiting), now, now, v.ID}},
+		rq.Stmt{SQL: "INSERT INTO gleipnir_lines (set_id, number, name, command, outputs, state, created_at, updated_at)" +
+			" SELECT id, 0, '', ?, ?, ?, ?, ? FROM gleipnir_sets WHERE id = ? ON CONFLICT DO NOTHING",
+			Args: []any{string(command), `["` + domain.PlanFile + `"]`, string(domain.LineWaiting), now, now, v.ID}},
 	); err != nil {
 		return domain.Set{}, err
 	}
@@ -104,7 +104,7 @@ func (s *Store) LiveSets(ctx context.Context, after string, limit int) ([]domain
 	return s.sets(ctx, " WHERE tenant_id = ? AND state NOT IN "+ended+" AND id > ? ORDER BY id LIMIT ?", s.Tenant, after, limit)
 }
 
-// Lines lists the plan of a set and its lines, without their commands.
+// Lines lists the plan of a set, its lines and its report, without their commands.
 func (s *Store) Lines(ctx context.Context, set string) ([]domain.Line, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT number, name, state, cause, run_id FROM gleipnir_lines WHERE set_id = ? ORDER BY number",
 		Args: []any{set}})
@@ -147,16 +147,23 @@ func (s *Store) AddLines(ctx context.Context, set string, lines []domain.PlanLin
 		if err != nil {
 			return err
 		}
-		if len(stmts) == mostRows || size > 0 && size+len(command) > mostBytes {
+		outputs := []byte("[]")
+		if len(l.Outputs) > 0 {
+			if outputs, err = json.Marshal(l.Outputs); err != nil {
+				return err
+			}
+		}
+		bytes := len(command) + len(outputs)
+		if len(stmts) == mostRows || size > 0 && size+bytes > mostBytes {
 			if _, err := s.DB.Exec(ctx, stmts...); err != nil {
 				return err
 			}
 			stmts, size = nil, 0
 		}
-		size += len(command)
-		stmts = append(stmts, rq.Stmt{SQL: "INSERT INTO gleipnir_lines (set_id, number, name, command, state, created_at, updated_at)" +
-			" SELECT id, ?, ?, ?, ?, ?, ? FROM gleipnir_sets WHERE tenant_id = ? AND id = ? AND state = ? ON CONFLICT DO NOTHING",
-			Args: []any{i + 1, l.Name, string(command), string(domain.LineWaiting), now, now, s.Tenant, set, string(domain.SetPlanning)}})
+		size += bytes
+		stmts = append(stmts, rq.Stmt{SQL: "INSERT INTO gleipnir_lines (set_id, number, name, command, outputs, state, created_at, updated_at)" +
+			" SELECT id, ?, ?, ?, ?, ?, ?, ? FROM gleipnir_sets WHERE tenant_id = ? AND id = ? AND state = ? ON CONFLICT DO NOTHING",
+			Args: []any{i + 1, l.Name, string(command), string(outputs), string(domain.LineWaiting), now, now, s.Tenant, set, string(domain.SetPlanning)}})
 	}
 	_, err := s.DB.Exec(ctx, stmts...)
 	return err
@@ -167,6 +174,59 @@ func (s *Store) BeginLines(ctx context.Context, set string) error {
 	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_sets SET state = ?, updated_at = ? WHERE tenant_id = ? AND id = ? AND state = ?",
 		Args: []any{string(domain.SetRunning), s.now(), s.Tenant, set, string(domain.SetPlanning)}})
 	return err
+}
+
+// BeginReport goes on to the report of a set whose lines have all ended, unless somebody asked to stop the set.
+func (s *Store) BeginReport(ctx context.Context, set string) error {
+	now := s.now()
+	_, err := s.DB.Exec(ctx,
+		rq.Stmt{SQL: "UPDATE gleipnir_sets SET state = ?, updated_at = ? WHERE tenant_id = ? AND id = ? AND state = ? AND stop_asked_at IS NULL" +
+			" AND NOT EXISTS (SELECT 1 FROM gleipnir_lines WHERE set_id = ? AND state IN (?, ?))",
+			Args: []any{string(domain.SetReporting), now, s.Tenant, set, string(domain.SetRunning), set, string(domain.LineWaiting), string(domain.LineRunning)}},
+		rq.Stmt{SQL: "INSERT INTO gleipnir_lines (set_id, number, name, command, outputs, state, created_at, updated_at)" +
+			" SELECT id, ?, '', ?, ?, ?, ?, ? FROM gleipnir_sets WHERE tenant_id = ? AND id = ? AND state = ? ON CONFLICT DO NOTHING",
+			Args: []any{domain.ReportLine, `["report"]`, `["` + domain.ReportFile + `"]`, string(domain.LineWaiting), now, now, s.Tenant, set,
+				string(domain.SetReporting)}})
+	return err
+}
+
+// LineEnds lists how the lines of a set ended and what they gave, in the order of the plan.
+func (s *Store) LineEnds(ctx context.Context, set string) ([]domain.LineEnd, error) {
+	const of = " WHERE l.set_id = ? AND l.number BETWEEN 1 AND ? ORDER BY l.number"
+	args := []any{set, domain.ReportLine - 1}
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT l.number, l.name, l.state, l.cause, COALESCE(l.run_id, ''), r.exit_status FROM gleipnir_lines l" +
+		" LEFT JOIN gleipnir_runs r ON r.id = l.run_id" + of, Args: args})
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.LineEnd
+	at := map[int]int{}
+	for rows.Next() {
+		var l domain.LineEnd
+		var state string
+		if err := rows.Scan(&l.Number, &l.Name, &state, &l.Cause, &l.Run, &l.ExitStatus); err != nil {
+			return nil, err
+		}
+		l.State = domain.LineState(state)
+		at[l.Number] = len(out)
+		out = append(out, l)
+	}
+	rows, err = s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT l.number, p.number, p.name, p.bytes, p.sha384 FROM gleipnir_lines l" +
+		" JOIN gleipnir_results p ON p.run_id = l.run_id" + of + ", p.number", Args: args})
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var line int
+		var p domain.ResultPart
+		if err := rows.Scan(&line, &p.Number, &p.Name, &p.Bytes, &p.SHA384); err != nil {
+			return nil, err
+		}
+		if i, there := at[line]; there && p.Name != domain.PatchPart {
+			out[i].Outputs = append(out[i].Outputs, p)
+		}
+	}
+	return out, nil
 }
 
 // Admit lets a line run if it waits, if fewer than LinesAtOnce lines of the set run, and if nobody asked to stop the set.
@@ -193,20 +253,17 @@ func (s *Store) LineRun(ctx context.Context, set domain.Set, l domain.Line) (dom
 		}
 		return *r, nil
 	}
-	var text string
-	if err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT command FROM gleipnir_lines WHERE set_id = ? AND number = ?",
-		Args: []any{set.ID, l.Number}}, &text); err != nil {
+	var command, outputs string
+	if err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT command, outputs FROM gleipnir_lines WHERE set_id = ? AND number = ?",
+		Args: []any{set.ID, l.Number}}, &command, &outputs); err != nil {
 		return domain.Run{}, err
 	}
 	r := domain.Run{ID: ids.New("run"), Owner: set.Owner, Kind: domain.KindCommand, Level: set.Level, Image: set.Adapter, Limits: set.Limits,
-		Inputs: set.Inputs, Place: set.Place}
-	if err := json.Unmarshal([]byte(text), &r.Command); err != nil {
+		Inputs: set.Inputs, Place: set.Place, Set: set.ID, Number: l.Number}
+	if err := errors.Join(json.Unmarshal([]byte(command), &r.Command), json.Unmarshal([]byte(outputs), &r.Outputs)); err != nil {
 		return domain.Run{}, err
 	}
-	if l.Number == 0 {
-		r.Outputs = []string{domain.PlanFile}
-	}
-	r, err := s.create(ctx, r, "set "+set.ID+" "+strconv.Itoa(l.Number)+" "+l.Name, "", set.ID)
+	r, err := s.Create(ctx, r, "set "+set.ID+" "+strconv.Itoa(l.Number)+" "+l.Name, "")
 	if err != nil {
 		return domain.Run{}, err
 	}

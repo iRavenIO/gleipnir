@@ -5,4 +5,5 @@ A stand-in for an adapter: it knows a workflow tool that does not exist. A folde
 | Program | Does |
 |---|---|
 | `bin/plan --scenario <name or all>` | writes `plan.json`, one line for each scenario |
-| `bin/line <name> <exit status> <seconds>` | runs one scenario: writes `<name>.txt` and ends with the status |
+| `bin/line <name> <exit status> <seconds>` | runs one scenario: writes `<name>.txt` and `result.json`, and ends with the status |
+| `bin/report` | writes `report.json` from the files in `lines` |

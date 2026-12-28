@@ -179,7 +179,7 @@ func TestResult_LongAfterTheEnd(t *testing.T) {
 	for i, text := range []string{"hi", big, big, "end"} {
 		e := domain.Event{Position: int64(5 + i), Type: domain.EventOutput, Stream: "stdout", Data: []byte(text), InStore: text == big}
 		if e.InStore {
-			require.NoError(t, b.files.Put(t.Context(), files.Output(id, e.Position), strings.NewReader(text), int64(len(text))))
+			require.NoError(t, b.files.Put(t.Context(), files.Output(files.Of(id), e.Position), strings.NewReader(text), int64(len(text))))
 		}
 		events = append(events, e)
 	}
@@ -188,7 +188,7 @@ func TestResult_LongAfterTheEnd(t *testing.T) {
 	sum := strings.Repeat("a", 96)
 	require.NoError(t, b.store.KeepResult(t.Context(), id, "cpy_a", []domain.ResultPart{
 		{Number: 0, Name: "patch", Bytes: 0, SHA384: sum}, {Number: 1, Name: "logs/a b", Bytes: 3, SHA384: sum}, {Number: 2, Name: "report", Bytes: 1, SHA384: sum}}))
-	require.NoError(t, b.files.Put(t.Context(), files.Result(id, 1), strings.NewReader("log"), 3))
+	require.NoError(t, b.files.Put(t.Context(), files.Result(files.Of(id), 1), strings.NewReader("log"), 3))
 	b.goOnFrom(id, domain.Ending, 10, domain.Completed)
 
 	b.clock.Add(10 * time.Minute)

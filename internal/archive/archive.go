@@ -216,6 +216,41 @@ func disk(err error) error {
 	return &Broken{Unreadable}
 }
 
+// Without copies the files, folders and links of an archive to out, but not top and what lies in it. It checks nothing
+// else: that is for Unpack, which reads out. It reads r to its end, and an error of r comes back as it is.
+func Without(ctx context.Context, r io.Reader, out *tar.Writer, top string) error {
+	from := &source{ctx: ctx, r: r}
+	err := without(tar.NewReader(from), out, top)
+	if err == nil {
+		_, err = io.Copy(io.Discard, from)
+	}
+	if from.err != nil {
+		return from.err
+	}
+	return err
+}
+
+func without(in *tar.Reader, out *tar.Writer, top string) error {
+	for {
+		h, err := in.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return &Broken{Unreadable}
+		}
+		if name := strings.TrimPrefix(h.Name, "./"); h.Typeflag == tar.TypeXGlobalHeader || name == top || strings.HasPrefix(name, top+"/") {
+			continue
+		}
+		if err := out.WriteHeader(&tar.Header{Typeflag: h.Typeflag, Name: h.Name, Linkname: h.Linkname, Mode: h.Mode, Size: h.Size}); err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			return err
+		}
+	}
+}
+
 // Pack writes the files, folders and links of dir as a tar archive.
 func Pack(w io.Writer, dir string) error {
 	out := tar.NewWriter(w)
