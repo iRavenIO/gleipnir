@@ -195,6 +195,37 @@ func TestRestored_ManyRuns(t *testing.T) {
 	require.EqualValues(t, 649, events)
 }
 
+// The write that began a restore arrives once more when that restore is over, and begins another. The name of the first one does not end it.
+func TestRestored_TheSameWriteBeginsAnother(t *testing.T) {
+	s, server, _ := open(t)
+	l, made := leads(t, s, 1)
+	old := l
+	old.Seen = store.Count{Life: "lif_other", N: 1}
+	arrive := server.Late()
+	_, _, err := s.Take(t.Context(), old, "tak_a", 1)
+	var first, second store.Restore
+	require.ErrorAs(t, err, &first)
+	_, l.Seen, err = s.Restored(t.Context(), l, first, store.Held{Runs: made, Since: 1})
+	require.NoError(t, err)
+	p := domain.Placement{Number: domain.PlaceNumber{Round: 1, Position: 1}, Run: made[0], Member: l.Member, State: domain.Placed}
+	require.NoError(t, s.Placed(t.Context(), l, p))
+	_, err = s.Needs(t.Context(), p)
+	require.NoError(t, err)
+
+	arrive()
+	_, _, err = s.Restored(t.Context(), l, first, store.Held{Since: 1})
+	require.ErrorAs(t, err, &second)
+	require.NotEqual(t, first, second)
+	require.NoError(t, s.Holds(t.Context(), p), "the run lives")
+	_, _, err = s.Take(t.Context(), l, "tak_b", 1)
+	require.ErrorAs(t, err, &second)
+	_, l.Seen, err = s.Restored(t.Context(), l, second, store.Held{Open: []domain.Placement{p}, Since: 1})
+	require.NoError(t, err)
+	require.NoError(t, s.Holds(t.Context(), p))
+	_, _, err = s.Take(t.Context(), l, "tak_c", 1)
+	require.NoError(t, err)
+}
+
 // How much output a run has that was running is not known here, so its last event stands behind all of it.
 func TestRestored_ARunningRun(t *testing.T) {
 	s, l, made := led(t, 1)

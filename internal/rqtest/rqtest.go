@@ -31,7 +31,9 @@ type Server struct {
 	nodes []string
 	turn  atomic.Int64
 	twice atomic.Bool
-	down  atomic.Bool
+	// late gets a copy of the next write.
+	late atomic.Pointer[func(*http.Request)]
+	down atomic.Bool
 	// Refused counts the requests that came while the stand-in was down.
 	Refused atomic.Int64
 	// Writes counts the writes that arrived.
@@ -95,6 +97,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/db/execute") {
+		if keep := s.late.Swap(nil); keep != nil {
+			(*keep)(r)
+		}
+	}
 	if len(s.nodes) > 0 {
 		s.pass(w, r)
 		return
@@ -155,6 +162,22 @@ func (s *Server) pass(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = res.Body.Close()
 	}
+}
+
+// Late keeps a copy of the next write. The function that it gives lets the copy arrive too.
+func (s *Server) Late() (arrive func()) {
+	var again *http.Request
+	keep := func(r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		again = r.Clone(context.Background())
+		again.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	s.late.Store(&keep)
+	return func() { s.ServeHTTP(httptest.NewRecorder(), again) }
 }
 
 func (s *Server) execute(ctx context.Context, stmts [][]any) ([]any, error) {
