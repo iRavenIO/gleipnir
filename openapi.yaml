@@ -1,0 +1,168 @@
+openapi: 3.1.0
+info:
+  title: Gleipnir
+  version: "0.0.0"
+  description: "Every route needs a user with the role admin or owner, or a key with the scope that the route names. A key that acts for a user needs that role of the user too. A caller reaches only their own runs; those of others answer 404."
+  license:
+    name: Apache-2.0
+paths:
+  /gleipnir/v1/runs:
+    post:
+      summary: Create a run (gleipnir.run.create)
+      description: The same Idempotency-Key with the same request gives the first run and starts nothing. With another request it is refused with 409.
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, pattern: "^[!-~]{1,128}$" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewRun" }
+      responses:
+        "201":
+          description: the run, in the queue or, for a repeat, as it is now
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "default": { $ref: "#/components/responses/Error" }
+    get:
+      summary: The caller's own runs, the newest first (gleipnir.run.read)
+      parameters:
+        - { name: cursor, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: a page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs, next_cursor]
+                additionalProperties: false
+                properties:
+                  runs: { type: array, items: { $ref: "#/components/schemas/Run" } }
+                  next_cursor: { type: [string, "null"] }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/runs/{id}:
+    get:
+      summary: One run (gleipnir.run.read)
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: the run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/runs/{id}/stop:
+    post:
+      summary: Stop a run and everything it started (gleipnir.run.control)
+      description: A run in the queue ends at once. Another one ends soon after; read the run to see it. A repeat, or a run that has ended, changes nothing.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: the run as it is now
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/runs/{id}/events:
+    get:
+      summary: What happened in a run, in order (gleipnir.run.read)
+      description: Ask again with the last position until a state event says completed, failed or interrupted. Nothing follows that event.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: after, in: query, required: false, description: the position of the last event that is known, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: the events behind the position
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                additionalProperties: false
+                properties:
+                  events: { type: array, items: { $ref: "#/components/schemas/Event" } }
+        "default": { $ref: "#/components/responses/Error" }
+components:
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string } }
+  responses:
+    Error:
+      description: an error in the common form
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  request_id: { type: string }
+                  details: { type: object }
+  schemas:
+    NewRun:
+      type: object
+      required: [kind, image, command]
+      additionalProperties: false
+      properties:
+        kind: { type: string, enum: [command] }
+        level: { type: string, enum: [normal], description: without it the default level of the place }
+        image: { type: string, enum: [standard] }
+        command: { $ref: "#/components/schemas/Command" }
+        limits: { $ref: "#/components/schemas/Limits" }
+        place: { type: string, description: the id of a place; without it the first one }
+    Command:
+      type: array
+      description: the program and its arguments, at most 128 KiB in all
+      minItems: 1
+      maxItems: 1000
+      items: { type: string }
+    Limits:
+      type: object
+      additionalProperties: false
+      properties:
+        time_seconds: { type: integer, minimum: 1, maximum: 86400, default: 3600 }
+    State:
+      type: string
+      enum: [queued, preparing, waiting, starting, running, ending, completed, failed, interrupted]
+    Run:
+      type: object
+      required: [id, owner, kind, level, image, command, limits, place, state, cause, created_at, ended_at]
+      additionalProperties: false
+      properties:
+        id: { type: string, pattern: "^run_" }
+        owner: { type: string, description: "the id of the user, or of the key when it acts for nobody" }
+        kind: { type: string, enum: [command] }
+        level: { type: string, enum: [normal] }
+        image: { type: string }
+        command: { $ref: "#/components/schemas/Command" }
+        limits: { $ref: "#/components/schemas/Limits" }
+        place: { type: string, pattern: "^plc_" }
+        state: { $ref: "#/components/schemas/State" }
+        cause: { type: [string, "null"], description: one sentence that says why the run ended }
+        created_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+    Event:
+      type: object
+      description: "state: the run went to a state. output: a piece of the output. gap: output that was left out, because a run keeps 1 MiB in at most 20,000 pieces."
+      required: [position, at, type]
+      additionalProperties: false
+      properties:
+        position: { type: integer, minimum: 1 }
+        at: { type: string, format: date-time }
+        type: { type: string, enum: [state, output, gap] }
+        state: { $ref: "#/components/schemas/State" }
+        cause: { type: string }
+        stream: { type: string, enum: [stdout, stderr] }
+        data: { type: string, contentEncoding: base64, description: the bytes of the output }
+        bytes: { type: integer, minimum: 1, description: how many bytes were left out }

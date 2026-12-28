@@ -1,0 +1,312 @@
+// Package app starts every service of Gleipnir.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	root "github.com/iRavenIO/gleipnir"
+	"github.com/iRavenIO/gleipnir/internal/api"
+	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/follow"
+	"github.com/iRavenIO/gleipnir/internal/place"
+	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/odin/pkg/authz"
+	"github.com/iRavenIO/odin/pkg/cache"
+	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/odin/pkg/credential"
+	"github.com/iRavenIO/odin/pkg/httpx"
+	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/install"
+	"github.com/iRavenIO/odin/pkg/instance"
+	"github.com/iRavenIO/odin/pkg/logx"
+	"github.com/iRavenIO/odin/pkg/migrate"
+	"github.com/iRavenIO/odin/pkg/rq"
+	"github.com/iRavenIO/odin/pkg/version"
+)
+
+const (
+	product = "gleipnir"
+	// Migrate is the command that brings the tables up to date.
+	Migrate = "migrate"
+
+	serviceAPI    = "api"
+	serviceFollow = "follow"
+
+	checkEvery = 5 * time.Second
+	drainFor   = 5 * time.Second
+	finishIn   = 25 * time.Second
+
+	lookEvery  = 500 * time.Millisecond
+	lostAfter  = 30 * time.Second
+	runsAtOnce = 8
+)
+
+// Services are the run modes of the program.
+var Services = []string{serviceAPI, serviceFollow}
+
+// ErrRefused says that the installed release does not let this one start.
+var ErrRefused = errors.New("the installed release refuses this one")
+
+// The tenant names what the installation owns in the shared stores.
+var tenantForm = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// boot holds the boot settings: what the program needs before it can read any other.
+type boot struct {
+	name                             instance.Name
+	baseURL, tenant, dbURL, cacheURL string
+	placeKind                        string
+	httpAddr, internalAddr           string
+	proxies                          int
+	debug                            bool
+}
+
+func readBoot(get func(string) string, command string) (boot, error) {
+	b := boot{httpAddr: ":8080", internalAddr: ":8081", proxies: 1, debug: get("ODIN_LOG_LEVEL") == "debug"}
+	var name string
+	needed := map[string]*string{
+		"ODIN_NAME": &name, "ODIN_BASE_URL": &b.baseURL, "ODIN_TENANT_ID": &b.tenant,
+		"ODIN_GLEIPNIR_DB_URL": &b.dbURL, "ODIN_CACHE_URL": &b.cacheURL,
+	}
+	if command == serviceFollow {
+		needed["GLEIPNIR_PLACE"] = &b.placeKind
+	}
+	var missing []string
+	for setting, to := range needed {
+		if *to = get(setting); *to == "" {
+			missing = append(missing, setting)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return b, fmt.Errorf("missing boot settings: %s", strings.Join(missing, ", "))
+	}
+	var err error
+	if b.name, err = instance.Parse(name); err != nil {
+		return b, err
+	}
+	if !tenantForm.MatchString(b.tenant) {
+		return b, errors.New("ODIN_TENANT_ID is not an id")
+	}
+	if v := get("ODIN_HTTP_ADDR"); v != "" {
+		b.httpAddr = v
+	}
+	if v := get("ODIN_INTERNAL_ADDR"); v != "" {
+		b.internalAddr = v
+	}
+	if v := get("ODIN_TRUSTED_PROXIES"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return b, errors.New("ODIN_TRUSTED_PROXIES is not a count")
+		}
+		b.proxies = n
+	}
+	return b, nil
+}
+
+type program struct {
+	boot
+	service string
+	db      *rq.DB
+	cache   cache.Client
+	install *install.Reader
+	place   place.Place
+}
+
+// open makes the connections. The caller closes the program also when open fails.
+func (p *program) open() (err error) {
+	if p.db, err = rq.Open(p.dbURL); err != nil {
+		return err
+	}
+	if p.cache, err = cache.Open(p.cacheURL, p.name); err != nil {
+		return err
+	}
+	p.install = install.NewReader(p.cache, clock.System{})
+	return nil
+}
+
+func (p *program) close() {
+	if p.cache != nil {
+		_ = p.cache.Close()
+	}
+}
+
+// Run does what the first argument of the program names: a service until ctx ends, or `migrate`.
+func Run(ctx context.Context, command string) error {
+	b, err := readBoot(os.Getenv, command)
+	if err != nil {
+		return err
+	}
+	logx.Setup(os.Stdout, logx.Word(command), b.debug)
+	p := &program{boot: b, service: command}
+	if command == serviceFollow {
+		if p.place, err = openPlace(b.placeKind); err != nil {
+			return err
+		}
+	}
+	defer p.close()
+	if err := p.open(); err != nil {
+		return err
+	}
+	state, err := p.install.State(ctx)
+	if err != nil {
+		return err
+	}
+	if err := version.CheckStart(state.Version, state.UpgradingTo); err != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+	if command == Migrate {
+		applied, err := migrate.RQLite(ctx, p.db, product, root.Migrations)
+		if err != nil {
+			return err
+		}
+		logx.Event(ctx, "migrate.rqlite", logx.Count(len(applied)))
+		return nil
+	}
+	return p.serve(ctx)
+}
+
+func (p *program) ready(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, checkEvery)
+	defer cancel()
+	if p.cache.Ping(ctx) != nil {
+		return false
+	}
+	behind, err := migrate.Behind(ctx, p.db, product, root.Migrations)
+	return err == nil && !behind
+}
+
+func (p *program) store() *store.Store {
+	return &store.Store{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
+}
+
+// router registers the routes of the service. `follow` has none.
+func (p *program) router() *authz.Router {
+	rt := authz.NewRouter(authz.Deps{
+		Limits:       httpx.Limits{Product: product, Cache: p.cache, Clock: clock.System{}, Proxies: p.proxies},
+		BaseURL:      p.baseURL,
+		InstallState: p.install.Phase,
+		Verifier:     credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{}),
+	})
+	if p.service == serviceAPI {
+		(&api.Handlers{Store: p.store()}).Routes(rt)
+	}
+	return rt
+}
+
+func (p *program) follower(id string) *follow.Follower {
+	return &follow.Follower{ID: id, Store: p.store(), Place: p.place,
+		Row:    store.Place{Kind: p.placeKind, Name: p.placeKind, DefaultLevel: domain.LevelNormal},
+		AtOnce: runsAtOnce, Every: lookEvery, Lost: lostAfter}
+}
+
+// health adds the two health routes to the internal port.
+func health(next http.Handler, ready func() bool) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", next)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	return mux
+}
+
+// serve answers on both ports until ctx ends, then drains.
+func (p *program) serve(ctx context.Context) error {
+	// Background work outlives ctx: it is stopped only after the running requests have ended.
+	background, stopBackground := context.WithCancel(context.WithoutCancel(ctx))
+	following, stopFollowing := context.WithCancel(ctx)
+	var work sync.WaitGroup
+	defer func() {
+		stopFollowing()
+		stopBackground()
+		work.Wait()
+	}()
+	id := ids.New("cpy")
+	var ready, stopping atomic.Bool
+	up := func() bool { return ready.Load() && !stopping.Load() }
+	// An upgrade counts this copy only while it is ready.
+	work.Go(func() { version.Report(background, p.cache, product, p.service, id, up) })
+
+	check := func() {
+		now := p.ready(ctx)
+		if !ready.Swap(now) && now {
+			logx.Event(ctx, "service.ready")
+		}
+	}
+	rt := p.router()
+	metrics := &httpx.Metrics{}
+	internal := http.NewServeMux()
+	internal.Handle("/", metrics.Count(rt.Internal()))
+	internal.Handle("GET /metrics", metrics)
+	failed := make(chan error, 2)
+	var servers []*http.Server
+	defer func() {
+		for _, s := range servers {
+			_ = s.Close()
+		}
+	}()
+	listen := func(address string, h http.Handler) error {
+		l, err := net.Listen("tcp", address)
+		if err != nil {
+			return err
+		}
+		s := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
+		servers = append(servers, s)
+		work.Go(func() {
+			if err := s.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+				failed <- err
+			}
+		})
+		return nil
+	}
+	if err := listen(p.httpAddr, metrics.Count(rt.Public())); err != nil {
+		return err
+	}
+	if err := listen(p.internalAddr, health(internal, up)); err != nil {
+		return err
+	}
+	if p.service == serviceFollow {
+		// It answers nobody, so it stops at once when it is told to.
+		work.Go(func() { p.follower(id).Run(following) })
+	}
+
+	tick := time.NewTicker(checkEvery)
+	defer tick.Stop()
+	for check(); ctx.Err() == nil; {
+		select {
+		case <-tick.C:
+			check()
+		case err := <-failed:
+			return err
+		case <-ctx.Done():
+		}
+	}
+
+	stopping.Store(true)
+	<-time.After(drainFor) // the entry stops sending requests here once /readyz fails
+	end, cancel := context.WithTimeout(background, finishIn)
+	defer cancel()
+	ended := make([]error, len(servers))
+	var closing sync.WaitGroup
+	for i, s := range servers {
+		closing.Go(func() { ended[i] = s.Shutdown(end) })
+	}
+	closing.Wait()
+	return errors.Join(ended...)
+}
