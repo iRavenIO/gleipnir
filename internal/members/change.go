@@ -223,6 +223,11 @@ func (l List) after(c Change) (List, error) {
 
 var tagForm = regexp.MustCompile(`^[a-z0-9]([a-z0-9./_-]{0,126}[a-z0-9])?=[A-Za-z0-9._-]{1,128}$`)
 
+// TagsAllowed tells whether these can be the tags of a member.
+func TagsAllowed(tags []string) bool {
+	return len(tags) <= mostTags && !slices.ContainsFunc(tags, func(t string) bool { return !tagForm.MatchString(t) })
+}
+
 // allowed asks what can be asked of one entry and the one before it.
 func (l List) allowed(e Entry) error {
 	switch {
@@ -238,7 +243,7 @@ func (l List) allowed(e Entry) error {
 		return Rule("address")
 	case e.Vote && !e.counts():
 		return Rule("vote")
-	case len(e.Tags) > mostTags || slices.ContainsFunc(e.Tags, func(t string) bool { return !tagForm.MatchString(t) || strings.HasPrefix(t, OwnTags) }):
+	case !TagsAllowed(e.Tags) || slices.ContainsFunc(e.Tags, func(t string) bool { return strings.HasPrefix(t, OwnTags) }):
 		return Rule("tags")
 	}
 	before, there := l.Members[e.ID]

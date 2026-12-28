@@ -303,20 +303,29 @@ func TestMembers_Words(t *testing.T) {
 	}
 }
 
-// Nothing gives a cluster runs yet, so no run and no set of a caller may wait for one.
-func TestMembers_AClusterIsNoPlaceYet(t *testing.T) {
+// Only a signed change makes a cluster a place, whatever a row says.
+func TestMembers_AClusterIsAPlaceOnceItIsConfirmed(t *testing.T) {
 	c := openClusters(t)
 	one, _ := c.join()
+	c.write("UPDATE gleipnir_members SET state = 'active', vote = 1 WHERE id = ?", one.ID)
+	c.refused("no_place", 503, c.me, "POST", runs, "a", hi)
+	named := strings.Replace(hi, "{", `{"place":"`+one.ID+`",`, 1)
+	c.refused("invalid_request", 400, c.me, "POST", runs, "a", named)
 	c.change(one.ID, members.Change{Members: []members.Entry{one}})
-	_, err := c.store.Place(t.Context(), "")
-	require.ErrorIs(t, err, store.ErrNoPlace)
-	_, err = c.store.Place(t.Context(), one.ID)
-	require.ErrorIs(t, err, store.ErrNoPlace)
+	for key, body := range map[string]string{"a": hi, "b": named} {
+		status, out := c.call(c.me, "POST", runs, key, body)
+		require.Equal(t, 201, status)
+		require.Equal(t, one.ID, out["place"])
+	}
+	one.State = members.Draining
+	c.change(one.ID, members.Change{Members: []members.Entry{one}})
+	c.refused("no_place", 503, c.me, "POST", runs, "c", hi)
+
+	// A place of a program built for tests comes first, though the cluster is older.
 	c.clock.Add(time.Second)
 	c.place()
-	p, err := c.store.Place(t.Context(), "")
-	require.NoError(t, err)
-	require.Equal(t, "test", p.Kind)
+	_, out := c.call(c.me, "POST", runs, "c", hi)
+	require.NotEqual(t, one.ID, out["place"])
 }
 
 func TestMembers_NotSetUp(t *testing.T) {

@@ -3,6 +3,7 @@
 package app
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/base64"
@@ -20,21 +21,28 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/members"
 )
 
-// A stand-in for a controller joins, is confirmed by the command of an administrator, and is replaced by another, with the
-// real programs and the real database.
-func TestMembers_JoinConfirmReplace(t *testing.T) {
+// clusters are the programs with the keys of an administrator, and stand-ins for controllers.
+type clusters struct {
+	*setup
+	trust   members.Trust
+	command func(args ...string) string
+}
+
+func startClusters(t *testing.T) *clusters {
+	t.Helper()
 	s := prepare(t)
 	s.migrate()
 	public, key, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
-	trust := members.Trust{Installation: s.issuer.Tenant, ListKey: strings.Repeat("l", 43), Administrators: []string{base64.StdEncoding.EncodeToString(public)}}
+	c := &clusters{setup: s, trust: members.Trust{Installation: s.issuer.Tenant, ListKey: strings.Repeat("l", 43),
+		Administrators: []string{base64.StdEncoding.EncodeToString(public)}}}
 	dir := t.TempDir()
 	write := func(name string, b []byte) string {
 		at := filepath.Join(dir, name)
 		require.NoError(t, os.WriteFile(at, b, 0o600))
 		return at
 	}
-	text, err := json.Marshal(trust)
+	text, err := json.Marshal(c.trust)
 	require.NoError(t, err)
 	trustFile := write("trust", text)
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -46,57 +54,81 @@ func TestMembers_JoinConfirmReplace(t *testing.T) {
 	api.drain()
 	follow.drain()
 	s.url = "http://" + api.public
-
-	command := func(args ...string) string {
+	c.command = func(args ...string) string {
 		t.Helper()
-		c := exec.Command(s.program, append([]string{"members"}, args...)...)
-		c.Env = []string{"GLEIPNIR_URL=" + s.url, "GLEIPNIR_TOKEN_FILE=" + tokenFile, "GLEIPNIR_TRUST_FILE=" + trustFile, "GLEIPNIR_KEY_FILE=" + keyFile}
-		out, err := c.CombinedOutput()
+		p := exec.Command(s.program, append([]string{"members"}, args...)...)
+		p.Env = []string{"GLEIPNIR_URL=" + s.url, "GLEIPNIR_TOKEN_FILE=" + tokenFile, "GLEIPNIR_TRUST_FILE=" + trustFile, "GLEIPNIR_KEY_FILE=" + keyFile}
+		out, err := p.CombinedOutput()
 		require.NoError(t, err, string(out))
 		return string(out)
 	}
-	join := func() (id, memberKey, fingerprint string) {
-		t.Helper()
-		word, _, _ := strings.Cut(command("word"), "\n")
-		public, key, err := ed25519.GenerateKey(nil)
-		require.NoError(t, err)
-		pin := []string{strings.Repeat("c", 44)}
-		body, err := json.Marshal(map[string]any{"protocol": 1, "word": word, "public_key": base64.StdEncoding.EncodeToString(public),
-			"core_keys": pin, "version": "0.1.0",
-			"signature": members.SignJoin(key, word, "", "0.1.0", pin)})
-		require.NoError(t, err)
-		status, out := s.call("", "POST", "/gleipnir/member/v1/join", "", string(body))
-		require.Equal(t, 201, status, out)
-		return out["id"].(string), out["key"].(string), out["fingerprint"].(string)
+	return c
+}
+
+func (c *clusters) join() (id, memberKey, fingerprint string) {
+	t := c.t
+	t.Helper()
+	word, _, _ := strings.Cut(c.command("word"), "\n")
+	public, key, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pin := []string{strings.Repeat("c", 44)}
+	body, err := json.Marshal(map[string]any{"protocol": 1, "word": word, "public_key": base64.StdEncoding.EncodeToString(public),
+		"core_keys": pin, "version": "0.1.0", "signature": members.SignJoin(key, word, "", "0.1.0", pin)})
+	require.NoError(t, err)
+	status, out := c.call("", "POST", "/gleipnir/member/v1/join", "", string(body))
+	require.Equal(t, 201, status, out)
+	return out["id"].(string), out["key"].(string), out["fingerprint"].(string)
+}
+
+// asMember calls as a controller, and reads a good answer into out.
+func (c *clusters) asMember(memberKey, method, path string, body, out any) (int, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return 0, err
 	}
+	r, err := http.NewRequestWithContext(c.t.Context(), method, c.url+"/gleipnir/member/v1/"+path, bytes.NewReader(b))
+	if err != nil {
+		return 0, err
+	}
+	r.Header.Set("Gleipnir-Member-Key", memberKey)
+	res, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != 200 || out == nil {
+		return res.StatusCode, nil
+	}
+	return res.StatusCode, json.NewDecoder(res.Body).Decode(out)
+}
+
+// A stand-in for a controller joins, is confirmed by the command of an administrator, and is replaced by another, with the
+// real programs and the real database.
+func TestMembers_JoinConfirmReplace(t *testing.T) {
+	c := startClusters(t)
 	call := func(memberKey string) (int, members.List) {
 		t.Helper()
-		r, err := http.NewRequestWithContext(t.Context(), "POST", s.url+"/gleipnir/member/v1/call", strings.NewReader(`{"protocol":1,"members":0}`))
-		require.NoError(t, err)
-		r.Header.Set("Gleipnir-Member-Key", memberKey)
-		res, err := http.DefaultClient.Do(r)
-		require.NoError(t, err)
-		defer func() { _ = res.Body.Close() }()
-		if res.StatusCode != 200 {
-			return res.StatusCode, members.List{}
-		}
 		var out struct{ Changes []members.Signed }
-		require.NoError(t, json.NewDecoder(res.Body).Decode(&out))
-		list, err := trust.Replay(out.Changes)
+		status, err := c.asMember(memberKey, "POST", "call", map[string]any{"protocol": 1, "members": 0}, &out)
 		require.NoError(t, err)
-		return res.StatusCode, list
+		if status != 200 {
+			return status, members.List{}
+		}
+		list, err := c.trust.Replay(out.Changes)
+		require.NoError(t, err)
+		return status, list
 	}
 
-	one, oneKey, fingerprint := join()
+	one, oneKey, fingerprint := c.join()
 	status, _ := call(oneKey)
 	require.Equal(t, 403, status)
-	command("confirm", one, "--fingerprint", fingerprint)
+	c.command("confirm", one, "--fingerprint", fingerprint)
 	status, list := call(oneKey)
 	require.Equal(t, 200, status)
 	require.EqualValues(t, 1, list.Round)
 
-	two, twoKey, fingerprint := join()
-	command("confirm", two, "--fingerprint", fingerprint, "--replaces", one)
+	two, twoKey, fingerprint := c.join()
+	c.command("confirm", two, "--fingerprint", fingerprint, "--replaces", one)
 	status, _ = call(oneKey)
 	require.Equal(t, 403, status)
 	status, list = call(twoKey)

@@ -61,7 +61,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 		return fault(err)
 	}
 	if first == nil {
-		at, err := h.Store.Place(r.Context(), in.Place)
+		at, err := h.where(r, in.Place)
 		if errors.Is(err, store.ErrNoPlace) && in.Place != "" {
 			return httpx.Invalid("place")
 		}
@@ -71,8 +71,12 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 		if in.Level == "" {
 			in.Level = at.DefaultLevel
 		}
+		var bound []string
+		if in.Place != "" {
+			bound = []string{at.ID}
+		}
 		made, err := h.Store.Create(r.Context(), domain.Run{ID: ids.New("run"), Owner: owner, Kind: in.Kind, Level: in.Level, Image: in.Image,
-			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID}, key, hash)
+			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound}, key, hash)
 		if err != nil {
 			return fault(err)
 		}
