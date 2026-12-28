@@ -24,7 +24,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/testkit"
 )
 
-func init() { authz.RegisterRole("admin", MayCreate, MayRead, MayControl) }
+func init() { authz.RegisterRole("admin", MayCreate, MayRead, MayControl, MayManage) }
 
 const (
 	runs = "/gleipnir/v1/runs"
@@ -39,6 +39,8 @@ type bench struct {
 	issuer *testkit.Issuer
 	clock  *testkit.FakeClock
 	url    string
+	// handlers can be changed before the first call.
+	handlers *Handlers
 	// acts is the user that a key names in the call.
 	acts string
 }
@@ -52,7 +54,8 @@ func open(t *testing.T) *bench {
 	b.store = &store.Store{DB: db, Tenant: b.issuer.Tenant, Clock: clk}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "gleipnir", Cache: c, Clock: clk}, BaseURL: b.issuer.Base,
 		InstallState: func(context.Context) (string, error) { return install.Installed, nil }, Verifier: b.issuer.Verifier()})
-	(&Handlers{Store: b.store, Files: b.files}).Routes(rt)
+	b.handlers = &Handlers{Store: b.store, Files: b.files}
+	b.handlers.Routes(rt)
 	web := httptest.NewServer(rt.Public())
 	t.Cleanup(web.Close)
 	b.url = web.URL

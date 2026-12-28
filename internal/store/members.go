@@ -1,0 +1,206 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/members"
+	"github.com/iRavenIO/odin/pkg/logx"
+	"github.com/iRavenIO/odin/pkg/rq"
+)
+
+// KindCluster is the kind of a member that is a cluster.
+const KindCluster = "cluster"
+
+// Member is a row of gleipnir_members, for people to see. Only the signed changes say whether a cluster is confirmed.
+type Member struct {
+	members.Entry
+	Kind             string
+	Measured, Stated []string
+	Protocol         int64
+	Version          string
+	LastCall         *int64
+	CreatedAt        int64
+}
+
+// AddWord keeps the hash of a new word.
+func (s *Store) AddWord(ctx context.Context, hash, by string, expires int64) error {
+	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO gleipnir_member_words (hash, tenant_id, made_by, created_at, expires_at)" +
+		" VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", Args: []any{hash, s.Tenant, by, s.now(), expires}})
+	return err
+}
+
+// Join uses up a word and makes a pending member of it. It gives false when the word is unknown, used or too old.
+func (s *Store) Join(ctx context.Context, word string, m Member, keyHash string) (bool, error) {
+	pin, err := json.Marshal(m.CorePin)
+	if err != nil {
+		return false, err
+	}
+	now := s.now()
+	if _, err := s.DB.Exec(ctx,
+		rq.Stmt{SQL: "UPDATE gleipnir_member_words SET used_at = ?, member_id = ? WHERE hash = ? AND tenant_id = ? AND used_at IS NULL AND expires_at > ?",
+			Args: []any{now, m.ID, word, s.Tenant, now}},
+		rq.Stmt{SQL: "INSERT INTO gleipnir_members (id, kind, name, state, address, vote, public_key, core_pin, tags_measured, tags_stated, tags_granted," +
+			" protocol, version, key_hash, default_level, adapters, tenant_id, created_at, updated_at)" +
+			" SELECT ?, ?, ?, ?, ?, 0, ?, ?, '[]', '[]', '[]', ?, ?, ?, ?, '[]', ?, ?, ? FROM gleipnir_member_words WHERE hash = ? AND member_id = ?" +
+			" ON CONFLICT DO NOTHING",
+			Args: []any{m.ID, KindCluster, m.ID, string(members.Pending), m.Address, m.PublicKey, string(pin), m.Protocol, m.Version, keyHash,
+				domain.LevelNormal, s.Tenant, now, now, word, m.ID}},
+	); err != nil {
+		return false, err
+	}
+	made, err := s.members(ctx, " WHERE tenant_id = ? AND id = ?", s.Tenant, m.ID)
+	return len(made) == 1, err
+}
+
+func (s *Store) members(ctx context.Context, sql string, args ...any) ([]Member, error) {
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, kind, state, address, vote, public_key, core_pin, tags_measured, tags_stated, tags_granted," +
+		" protocol, version, last_call, created_at FROM gleipnir_members" + sql, Args: args})
+	if err != nil {
+		return nil, err
+	}
+	var out []Member
+	for rows.Next() {
+		var m Member
+		var state, pin, measured, stated, granted string
+		var vote int64
+		if err := rows.Scan(&m.ID, &m.Kind, &state, &m.Address, &vote, &m.PublicKey, &pin, &measured, &stated, &granted,
+			&m.Protocol, &m.Version, &m.LastCall, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		m.State, m.Vote = members.State(state), vote == 1
+		if err := errors.Join(json.Unmarshal([]byte(pin), &m.CorePin), json.Unmarshal([]byte(measured), &m.Measured),
+			json.Unmarshal([]byte(stated), &m.Stated), json.Unmarshal([]byte(granted), &m.Tags)); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// Members lists all members, the oldest first.
+func (s *Store) Members(ctx context.Context) ([]Member, error) {
+	return s.members(ctx, " WHERE tenant_id = ? ORDER BY created_at, id", s.Tenant)
+}
+
+// MemberByKey finds the member that has the key with this hash, or nil.
+func (s *Store) MemberByKey(ctx context.Context, keyHash string) (*Member, error) {
+	found, err := s.members(ctx, " WHERE tenant_id = ? AND key_hash = ?", s.Tenant, keyHash)
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	return &found[0], nil
+}
+
+// Called notes a call of a member.
+func (s *Store) Called(ctx context.Context, id string, protocol int64) error {
+	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_members SET last_call = ?, protocol = ? WHERE tenant_id = ? AND id = ?",
+		Args: []any{s.now(), protocol, s.Tenant, id}})
+	return err
+}
+
+// Changes lists the signed changes behind a version, and gives the version of the newest.
+func (s *Store) Changes(ctx context.Context, after int64) ([]members.Signed, int64, error) {
+	var newest int64
+	if err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COALESCE(MAX(version), 0) FROM gleipnir_member_changes WHERE tenant_id = ?",
+		Args: []any{s.Tenant}}, &newest); err != nil {
+		return nil, 0, err
+	}
+	if newest <= after {
+		return nil, newest, nil
+	}
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT change, key, signature FROM gleipnir_member_changes WHERE tenant_id = ? AND version > ?" +
+		" ORDER BY version", Args: []any{s.Tenant, after}})
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []members.Signed
+	for rows.Next() {
+		var c members.Signed
+		if err := rows.Scan(&c.Change, &c.Key, &c.Signature); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, c)
+	}
+	return out, newest, nil
+}
+
+// AddChange keeps a signed change that makes the version of l, and copies its entries into the rows. It gives false when
+// another change came first.
+func (s *Store) AddChange(ctx context.Context, c members.Signed, by string, l members.List) (bool, error) {
+	now := s.now()
+	stmts := []rq.Stmt{{SQL: "INSERT INTO gleipnir_member_changes (tenant_id, version, change, key, signature, made_by, created_at)" +
+		" SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COALESCE(MAX(version), 0) FROM gleipnir_member_changes WHERE tenant_id = ?) = ? ON CONFLICT DO NOTHING",
+		Args: []any{s.Tenant, l.Version, c.Change, c.Key, c.Signature, by, now, s.Tenant, l.Version - 1}}}
+	const newest = " AND (SELECT signature FROM gleipnir_member_changes WHERE tenant_id = ? ORDER BY version DESC LIMIT 1) = ?"
+	for _, e := range l.Members {
+		tags, err := json.Marshal(append([]string{}, e.Tags...))
+		if err != nil {
+			return false, err
+		}
+		vote := 0
+		if e.Vote {
+			vote = 1
+		}
+		stmts = append(stmts, rq.Stmt{SQL: "UPDATE gleipnir_members SET state = ?, address = ?, vote = ?, tags_granted = ?, updated_at = ?" +
+			" WHERE tenant_id = ? AND id = ?" + newest,
+			Args: []any{string(e.State), e.Address, vote, string(tags), now, s.Tenant, e.ID, s.Tenant, c.Signature}})
+	}
+	if _, err := s.DB.Exec(ctx, stmts...); err != nil {
+		return false, err
+	}
+	var was string
+	err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT signature FROM gleipnir_member_changes WHERE tenant_id = ? AND version = ?",
+		Args: []any{s.Tenant, l.Version}}, &was)
+	return err == nil && was == c.Signature, err
+}
+
+// Watch tells the log, until ctx ends, when the stored changes do not hold or when a row says more of a cluster than an
+// administrator signed. Nothing is given to such a member in either case, since nobody believes the row.
+func Watch(ctx context.Context, s *Store, d *members.Directory, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for ctx.Err() == nil {
+		n, err := Unsigned(ctx, s, d)
+		switch {
+		case ctx.Err() != nil:
+		case errors.Is(err, members.ErrWentBack):
+			logx.Event(ctx, "members.went_back")
+		case err != nil:
+			logx.Event(ctx, "members.not_checked", logx.ErrorKind("members"))
+		case n > 0:
+			logx.Event(ctx, "members.not_signed", logx.Count(n))
+		}
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// Unsigned counts the rows of clusters that say something else than the signed changes.
+func Unsigned(ctx context.Context, s *Store, d *members.Directory) (int, error) {
+	rows, err := s.Members(ctx)
+	if err != nil {
+		return 0, err
+	}
+	list, err := d.List(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, m := range rows {
+		if m.Kind != KindCluster {
+			continue
+		}
+		e, there := list.Members[m.ID]
+		switch {
+		case !there && m.State != members.Pending, there && (e.State != m.State || e.Vote != m.Vote || e.PublicKey != m.PublicKey):
+			n++
+		}
+	}
+	return n, nil
+}

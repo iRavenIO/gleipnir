@@ -6,7 +6,7 @@ The runner of Odin: a closed box on Kubernetes that will take a folder, a progra
 
 | Works | Not built |
 |---|---|
-| Create, list, read and stop a run of one command; a folder in, the changes out as a patch, and named outputs; its events with the output, up to 64 MiB; a time limit; a cause for every end; a set of runs for a folder with a workflow, with one report | The closed box on Kubernetes, keys, agents, images of adapters, the chart |
+| Create, list, read and stop a run of one command; a folder in, the changes out as a patch, and named outputs; its events with the output, up to 64 MiB; a time limit; a cause for every end; a set of runs for a folder with a workflow, with one report; a cluster joins and is confirmed by a signed change | The closed box on Kubernetes, keys, agents, images of adapters, the chart |
 
 ## What it will do
 
@@ -39,6 +39,8 @@ gleipnir follow     # takes runs from the queue and drives them to their end
 Each command needs `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_GLEIPNIR_DB_URL` and `ODIN_CACHE_URL`. `follow` also needs `GLEIPNIR_PLACE`, the kind of the place where runs happen. The only kind today is `fake`: it runs a command as an ordinary process of the machine and **closes nothing in**. It is only in a program built with `-tags fakeplace`; every other program refuses to start with it. For `fake`, `GLEIPNIR_ADAPTERS` can name a folder that holds a folder of programs for each adapter, like [`test/proof/adapter`](test/proof/adapter).
 
 `api` and `follow` also need `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL`, and `ODIN_KEYSERVICE_ROLE` or `ODIN_KEYSERVICE_TOKEN_FILE`. With them they read the settings of the installation, which name the object store, and are not ready before.
+
+`GLEIPNIR_TRUST_FILE` names the file with the keys of the administrators, for both. Without it no cluster can join.
 
 Optional: `ODIN_HTTP_ADDR` (`:8080`), `ODIN_INTERNAL_ADDR` (`:8081`: `/healthz`, `/readyz`, `/metrics`), `ODIN_TRUSTED_PROXIES` (1), `ODIN_LOG_LEVEL=debug`.
 
@@ -86,6 +88,51 @@ Gleipnir does not know the workflow tool. An **adapter** does, an image that the
 - The folder you send may have nothing named `lines` at its top, since the report needs that name. Otherwise the set fails with the rule `name_taken` before any line runs: give it another name and send the folder in a new set.
 - A report counts only when its run completed. One that failed or was stopped may have left half a file, so the set has no report then, and a set that was stopped earlier has none either.
 - The files of a set and of all its runs stay until 30 days after the end of the set, however long ago a single run ended.
+
+## Members
+
+A member is a cluster whose controller joined. A cluster can join and be confirmed today, but there is no controller yet, and a confirmed cluster gets no runs. This version works with one cluster at a time.
+
+**The keys.** `gleipnir members key <file>` makes the key of an administrator, on a machine of their own. Its public half goes into a file that is made when Odin is installed. `api` and `follow` can read that file, and must not be able to write it:
+
+```json
+{"installation":"<id>","list_key":"<public half of the key that will sign the list of members>","administrators":["<public key>"]}
+```
+
+After `gleipnir members administrators` the command prints a `checkpoint`; `gleipnir members list` prints that of the newest list, also when the answer to a change was lost. Put it into every copy of this file and start `api` and `follow` again. All copies must be the same, or the fingerprints differ.
+
+**Taking a cluster in.**
+
+1. `gleipnir members word` makes a word. It is good once, for an hour.
+2. The controller joins with it, `POST /gleipnir/member/v1/join`, and prints its id and a fingerprint. It is `pending` now.
+3. `gleipnir members confirm <id> --fingerprint <as printed at the cluster>` compares, signs and sends the change. Take the id from the cluster too. If the member has an address, the command shows it, and you confirm it with `--address`. With `--replaces <id>` the member takes the place of another.
+
+`gleipnir members` without more shows the other commands and what they need.
+
+**Who believes whom.**
+
+- Every change of the members is signed on the administrator's machine. It carries the whole entry of each member it touches, the version of the list it makes, and the round. So it is taken once, and an old one is refused.
+- `api` keeps the signed changes and has no key to make one. `api`, `follow`, the command and each member check all of them from the first, and believe no row of the database.
+- The fingerprint covers the public key of the member, the public keys of its core, and all that the word told the controller to trust: the installation, the key of the list, the keys of the administrators, and the checkpoint.
+- A controller signs its join with the private key of its cluster, so nobody joins with the public key of another. That proves the key of the member only. The public keys of its core are what the controller says they are, and the fingerprint covers them.
+- No change takes back a member that is `gone`, under its id or its key. A cluster that is installed anew is a new member.
+- The **round** rises when another member gets the vote, and with `gleipnir members round`. No change lowers it.
+- The command keeps the newest list it saw beside the key of the administrator, and signs nothing when the installation shows an older or another one.
+- What this does not stop: whoever controls `api` or the database can hold changes back, or make all members useless. After a restart, `api` and `follow` know only the checkpoint. Changes that were cut off behind it are missing then, so a member that was `gone` can count again, with the old round. A member that ran on still knows better.
+- Whoever controls `api` or the database cannot confirm a member alone. Together with a key that you took away they can, against each program and each new cluster whose trust file has no checkpoint behind that change.
+- The key by which a member calls is kept as a hash, but whoever can write the database can put another hash in its place and call as that member.
+- A change that the command reports as failed was signed all the same. Whoever has it can bring it in later, as long as no other change was taken in its place. Look at `gleipnir members list` before you sign anything else.
+- With `--old-is-destroyed` you state that nothing of the old cluster can run any more. The command asks you to type it in full.
+
+**After a restore.** Write down the checkpoint that `gleipnir members list` prints, with every backup of the database. After an older database was put back:
+
+1. Start `api` again, and leave `follow` stopped. An `api` that ran on remembers the longer list and refuses the shorter one, so until then the command shows only an error 500.
+2. Run `gleipnir members list`. It refuses, and prints two checkpoints: the one seen on this machine and the one shown now.
+3. Compare the one shown now with the one you wrote down for this backup. If they differ, or if nobody restored anything, stop `api` again: somebody wrote into the database.
+4. If they are the same, start `follow` again, and rename the file `<key file>.seen` on the machine of each administrator. Do not delete it.
+5. Run `gleipnir members list`, and make the changes again that came after the backup. Begin with `gone`: until then a member that you had set to `gone` counts again. A cluster that joined after the backup must join again, with a new word.
+
+If the checkpoint in the trust file is newer than the backup, `api` refuses this database. Put back a newer one.
 
 ## Part of Odin
 

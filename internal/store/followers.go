@@ -22,7 +22,7 @@ func (s *Store) Seen(ctx context.Context, follower string) error {
 	return err
 }
 
-const ofKind = " AND place IN (SELECT id FROM gleipnir_places WHERE kind = ?)"
+const ofKind = " AND place IN (SELECT id FROM gleipnir_members WHERE kind = ?)"
 
 // InQueue lists the oldest queued runs of the places of a kind, those that wait for inputs only if withInputs is set.
 func (s *Store) InQueue(ctx context.Context, kind string, withInputs bool, limit int) ([]domain.Run, error) {

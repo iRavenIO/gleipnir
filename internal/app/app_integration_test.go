@@ -217,7 +217,9 @@ func (s *setup) raw(token, method, path, key, body string) (int, []byte) {
 	for {
 		r, err := http.NewRequestWithContext(s.t.Context(), method, s.url+path, strings.NewReader(body))
 		require.NoError(s.t, err)
-		r.Header.Set("Authorization", "Bearer "+token)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
 		if key != "" {
 			r.Header.Set("Idempotency-Key", key)
 		}
@@ -305,7 +307,7 @@ func TestMigrate_TwiceIsSame(t *testing.T) {
 	s := prepare(t)
 	s.migrate()
 	first := s.read(tables)
-	require.Len(t, first, 9)
+	require.Len(t, first, 11)
 	s.migrate()
 	require.Equal(t, first, s.read(tables))
 }

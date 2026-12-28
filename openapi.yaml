@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Gleipnir
   version: "0.0.0"
-  description: "Every route needs a user with the role admin or owner, or a key with the scope that the route names. A key that acts for a user needs that role of the user too. A caller reaches only their own runs; those of others answer 404."
+  description: "Every route under /gleipnir/v1 needs a user with the role admin or owner, or a key with the scope that the route names. A key that acts for a user needs that role of the user too. A caller reaches only their own runs; those of others answer 404."
   license:
     name: Apache-2.0
 paths:
@@ -232,6 +232,95 @@ paths:
           content:
             application/octet-stream: {}
         "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/members:
+    get:
+      summary: The members, and the signed changes that made them (gleipnir.place.manage)
+      description: "The rows are for people to see. Who must know whether a cluster is confirmed checks the changes, from the keys that were set at the install."
+      responses:
+        "200":
+          description: the members
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Members" }
+        "default": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: Take a signed change that names no member (gleipnir.place.manage)
+      description: "The command `gleipnir members` makes and signs a change on the machine of an administrator. This is for a change of the keys that may sign."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SignedChange" }
+      responses:
+        "200":
+          description: the members after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListState" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/members/{id}:
+    patch:
+      summary: Take a signed change of a member (gleipnir.place.manage)
+      description: "Confirms a member that joined, lets one take the place of another, drains one, sets one to gone, or begins a new round. The change is refused with change_not_signed without the signature of a known administrator, with change_too_late when the members have changed since, also when it is sent again, with one_member_only when another cluster stands, and with change_refused and the name of the rule otherwise."
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SignedChange" }
+      responses:
+        "200":
+          description: the members after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListState" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/members/words:
+    post:
+      summary: Make a word with which one cluster can join (gleipnir.place.manage)
+      description: "It is good once and for an hour, and is not shown again."
+      responses:
+        "201":
+          description: the word
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Word" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/join:
+    post:
+      summary: For a controller, use up a word and become a pending member
+      description: "It needs no credential but the word. The controller computes the fingerprint itself and stops when it is another one. An administrator compares the two before the member is confirmed."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Join" }
+      responses:
+        "201":
+          description: the member, and its key, which is not shown again
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Joined" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/call:
+    post:
+      summary: For a controller, fetch the signed changes that it does not have
+      description: "Only a confirmed member gets an answer; a pending one and one that is gone get member_not_confirmed. The changes are those that administrators signed, byte for byte, and the member checks them itself, from the keys in its word."
+      parameters:
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Call" }
+      responses:
+        "200":
+          description: what changed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CallAnswer" }
+        "default": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     Id: { name: id, in: path, required: true, schema: { type: string } }
@@ -310,7 +399,7 @@ components:
         scenario: { type: string }
         level: { type: string, enum: [normal] }
         limits: { $ref: "#/components/schemas/Limits" }
-        place: { type: string, pattern: "^plc_" }
+        place: { type: string, pattern: "^mem_" }
         inputs: { $ref: "#/components/schemas/Inputs" }
         state: { type: string, enum: [planning, running, reporting, completed, failed, interrupted] }
         cause: { type: [string, "null"], description: one sentence that says why the set ended }
@@ -336,6 +425,102 @@ components:
         state: { type: string, enum: [waiting, running, completed, failed, interrupted] }
         cause: { type: [string, "null"] }
         run: { type: [string, "null"], pattern: "^run_", description: the id of its run }
+    Tags: { type: array, maxItems: 64, items: { type: string } }
+    PublicKey: { type: string, description: "an Ed25519 public key in base64", pattern: "^[A-Za-z0-9+/]{43}=$" }
+    CoreKeys: { type: array, minItems: 1, maxItems: 20, items: { type: string, pattern: "^[A-Za-z0-9+/=_-]{16,512}$" }, description: the public keys of the core in the cluster }
+    Members:
+      type: object
+      required: [version, round, members, changes]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0, description: the number of the newest signed change }
+        round: { type: integer, minimum: 0, description: "it rises when another member gets the vote, or when an administrator asks for it" }
+        members: { type: array, items: { $ref: "#/components/schemas/Member" } }
+        changes: { type: array, items: { $ref: "#/components/schemas/SignedChange" } }
+    Member:
+      type: object
+      required: [id, kind, state, address, vote, public_key, core_pin, tags, protocol, version, created_at, last_call]
+      additionalProperties: false
+      properties:
+        id: { type: string, pattern: "^mem_" }
+        kind: { type: string, description: "cluster, or fake in a program built for tests" }
+        state: { type: string, enum: [pending, active, draining, gone] }
+        address: { type: string }
+        vote: { type: boolean }
+        public_key: { type: string }
+        core_pin: { type: array, items: { type: string } }
+        tags:
+          type: object
+          description: "measured by the cluster, stated by its administrator, granted by an administrator of the installation"
+          required: [measured, stated, granted]
+          additionalProperties: false
+          properties:
+            measured: { $ref: "#/components/schemas/Tags" }
+            stated: { $ref: "#/components/schemas/Tags" }
+            granted: { $ref: "#/components/schemas/Tags" }
+        protocol: { type: integer }
+        version: { type: string }
+        created_at: { type: string, format: date-time }
+        last_call: { type: [string, "null"], format: date-time }
+    SignedChange:
+      type: object
+      required: [change, key, signature]
+      additionalProperties: false
+      properties:
+        change: { type: string, maxLength: 65536, description: "the JSON of the change as it was signed: installation, version, round, members with their whole entries, new_round, old_is_destroyed, administrators" }
+        key: { $ref: "#/components/schemas/PublicKey" }
+        signature: { type: string, description: "Ed25519, in base64, over the line `gleipnir member change v1` with its newline, and the change" }
+    ListState:
+      type: object
+      required: [version, round]
+      additionalProperties: false
+      properties:
+        version: { type: integer }
+        round: { type: integer }
+    Word:
+      type: object
+      required: [word, expires_at]
+      additionalProperties: false
+      properties:
+        word: { type: string, pattern: "^gjw_" }
+        expires_at: { type: string, format: date-time }
+    Join:
+      type: object
+      required: [protocol, word, public_key, core_keys, version, signature]
+      additionalProperties: false
+      properties:
+        protocol: { type: integer, enum: [1] }
+        word: { type: string }
+        public_key: { $ref: "#/components/schemas/PublicKey" }
+        core_keys: { $ref: "#/components/schemas/CoreKeys" }
+        address: { type: string, maxLength: 255, description: "a host and a port at which other clusters could call it, or nothing" }
+        version: { type: string, pattern: "^[0-9A-Za-z.+_-]{1,64}$", description: the version of the controller }
+        signature: { type: string, description: "Ed25519 with the private half of public_key, in base64, over these lines, joined by one newline each: `gleipnir member join v1`, the SHA-256 of the whole word in hex, address (which may be empty), version, and each of core_keys, sorted and without repeats" }
+    Joined:
+      type: object
+      required: [id, key, state, fingerprint]
+      additionalProperties: false
+      properties:
+        id: { type: string, pattern: "^mem_" }
+        key: { type: string, pattern: "^gmk_" }
+        state: { type: string, enum: [pending] }
+        fingerprint: { type: string, pattern: "^([0-9a-f]{8}-){7}[0-9a-f]{8}$" }
+    Call:
+      type: object
+      required: [protocol, members]
+      additionalProperties: false
+      properties:
+        protocol: { type: integer, enum: [1] }
+        members: { type: integer, minimum: 0, description: "the version of the members that the caller has, 0 at first" }
+    CallAnswer:
+      type: object
+      required: [version, round, state, changes]
+      additionalProperties: false
+      properties:
+        version: { type: integer }
+        round: { type: integer }
+        state: { type: string, enum: [active, draining] }
+        changes: { type: array, items: { $ref: "#/components/schemas/SignedChange" } }
     InputStatus:
       type: object
       required: [bytes, declared_bytes]
@@ -397,7 +582,7 @@ components:
         image: { type: string }
         command: { $ref: "#/components/schemas/Command" }
         limits: { $ref: "#/components/schemas/Limits" }
-        place: { type: string, pattern: "^plc_" }
+        place: { type: string, pattern: "^mem_" }
         inputs: { $ref: "#/components/schemas/Inputs" }
         outputs: { $ref: "#/components/schemas/Outputs" }
         state: { $ref: "#/components/schemas/State" }

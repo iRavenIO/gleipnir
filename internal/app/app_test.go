@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +39,7 @@ func TestOpenAPI_AgreesWithRoutes(t *testing.T) {
 }
 
 func TestRoles_AdminAndOwnerOnly(t *testing.T) {
-	for _, permission := range []string{api.MayCreate, api.MayRead, api.MayControl} {
+	for _, permission := range []string{api.MayCreate, api.MayRead, api.MayControl, api.MayManage} {
 		for role, holds := range map[string]bool{"owner": true, "admin": true, "developer": false, "reader": false, "": false} {
 			require.Equal(t, holds, authz.RoleHolds(role, permission), "%s %s", role, permission)
 		}
@@ -56,6 +58,18 @@ func TestReadBoot(t *testing.T) {
 	b, err := readBoot(get, "follow")
 	require.NoError(t, err)
 	require.Equal(t, "fake", b.placeKind)
+	require.Nil(t, b.trust)
+	file := filepath.Join(t.TempDir(), "trust")
+	all["GLEIPNIR_TRUST_FILE"] = file
+	_, err = readBoot(get, "api")
+	require.ErrorContains(t, err, "GLEIPNIR_TRUST_FILE")
+	for tenant, good := range map[string]bool{"tnt_a": true, "tnt_b": false} {
+		require.NoError(t, os.WriteFile(file, []byte(`{"installation":"`+tenant+`","list_key":"`+strings.Repeat("l", 43)+
+			`","administrators":["`+strings.Repeat("A", 43)+`="]}`), 0o600))
+		b, err = readBoot(get, "follow")
+		require.Equal(t, good, err == nil, "%v", err)
+	}
+	delete(all, "GLEIPNIR_TRUST_FILE")
 	all["ODIN_TENANT_ID"] = "a b"
 	_, err = readBoot(get, "api")
 	require.EqualError(t, err, "ODIN_TENANT_ID is not an id")
