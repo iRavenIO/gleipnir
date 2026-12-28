@@ -20,13 +20,20 @@ type ends struct {
 	ExitStatus *int64           `json:"exit_status"`
 }
 
-// reported is the folder of a set with what its lines gave, in the folder lines. A folder of that name which the caller
-// sent is left out.
+// planned is the folder of a set for its plan. A folder in which the report has no room for the lines is refused here,
+// before any line runs.
+func (t *trip) planned(ctx context.Context) (io.ReadCloser, error) { return t.with(ctx, nil) }
+
+// reported is the folder of a set with what its lines gave, in the folder lines.
 func (t *trip) reported(ctx context.Context) (io.ReadCloser, error) {
 	lines, err := t.f.Store.LineEnds(ctx, t.run.Set)
 	if err != nil {
 		return nil, errFetch
 	}
+	return t.with(ctx, lines)
+}
+
+func (t *trip) with(ctx context.Context, lines []domain.LineEnd) (io.ReadCloser, error) {
 	folder, err := t.workspace(ctx)
 	if err != nil {
 		return nil, err
@@ -34,7 +41,7 @@ func (t *trip) reported(ctx context.Context) (io.ReadCloser, error) {
 	r, w := io.Pipe()
 	go func() {
 		out := tar.NewWriter(w)
-		err := archive.Without(ctx, folder, out, domain.LinesFolder)
+		err := archive.Copy(ctx, folder, out, domain.LinesFolder)
 		_ = folder.Close()
 		for _, l := range lines {
 			if err == nil {

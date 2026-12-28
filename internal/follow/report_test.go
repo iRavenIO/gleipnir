@@ -18,8 +18,6 @@ func TestReport_GetsTheFolderAndWhatTheLinesGave(t *testing.T) {
 	b := open(t)
 	ctx := t.Context()
 	folder := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(folder, "lines", "one"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(folder, "lines", "one", "end.json"), []byte("the caller's own"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(folder, "kept"), []byte("k"), 0o644))
 	var in bytes.Buffer
 	require.NoError(t, archive.Pack(&in, folder))

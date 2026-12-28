@@ -82,9 +82,10 @@ Gleipnir does not know the workflow tool. An **adapter** does, an image that the
 - A line that fails does not stop the others. With the exit status 75 a line says that it waits for a person; this version cannot do that, so the line fails.
 - A line that was interrupted is not run again.
 - A line may name at most 20 outputs, of at most 64 MiB each.
-- When every line has ended, also when some failed, the adapter's command `report` runs on the folder. For each line it finds `lines/<name>/end.json` (`name`, `end`, `cause`, `exit_status`) and the named outputs beside it, and it leaves a `report.json`. Folder and outputs together are at most 2 GiB. A folder `lines` of your own is not there in this run.
-- A set that was stopped has no report.
-- Everything of a set, with its runs, is removed 30 days after the end of the set.
+- When every line has ended, also when some failed, the adapter's command `report` runs on the folder. For each line it finds `lines/<name>/end.json` (`name`, `end`, `cause`, `exit_status`) and the named outputs beside it, and it leaves a `report.json`. Folder and outputs together are at most 2 GiB.
+- The folder you send may have nothing named `lines` at its top, since the report needs that name. Otherwise the set fails with the rule `name_taken` before any line runs: give it another name and send the folder in a new set.
+- A report counts only when its run completed. One that failed or was stopped may have left half a file, so the set has no report then, and a set that was stopped earlier has none either.
+- The files of a set and of all its runs stay until 30 days after the end of the set, however long ago a single run ended.
 
 ## Part of Odin
 

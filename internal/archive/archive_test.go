@@ -150,11 +150,11 @@ func TestUnpack_ErrorOfTheReader_ComesBack(t *testing.T) {
 	require.ErrorIs(t, Unpack(ctx, made(t, file("a", "x")), t.TempDir(), 1000), context.Canceled)
 }
 
-func TestWithout_LeavesOutOneFolder(t *testing.T) {
-	in := made(t, folder("./"), folder("./lines"), file("./lines/a", "x"), file("linesman", "l"), folder("b"), file("b/lines", "c"), symlink("s", "b/lines"), file("lines", "y"))
+func TestCopy_RefusesTheReservedName(t *testing.T) {
+	in := made(t, folder("./"), file("linesman", "l"), folder("b"), file("b/lines", "c"), symlink("s", "b/lines"))
 	var out bytes.Buffer
 	w := tar.NewWriter(&out)
-	require.NoError(t, Without(t.Context(), in, w, "lines"))
+	require.NoError(t, Copy(t.Context(), in, w, "lines"))
 	require.NoError(t, w.Close())
 	var names []string
 	for r := tar.NewReader(&out); ; {
@@ -169,5 +169,10 @@ func TestWithout_LeavesOutOneFolder(t *testing.T) {
 	}
 	require.Equal(t, []string{"./:", "linesman:l", "b:", "b/lines:c", "s:b/lines"}, names)
 	var broken *Broken
-	require.ErrorAs(t, Without(t.Context(), bytes.NewReader(bytes.Repeat([]byte("a"), 1024)), tar.NewWriter(io.Discard), "lines"), &broken)
+	require.ErrorAs(t, Copy(t.Context(), bytes.NewReader(bytes.Repeat([]byte("a"), 1024)), tar.NewWriter(io.Discard), "lines"), &broken)
+	require.Equal(t, Unreadable, broken.Rule)
+	for _, i := range []item{folder("lines/"), folder("./lines"), file("lines", "a"), file("./lines/a", "a"), symlink("lines", "b")} {
+		require.ErrorAs(t, Copy(t.Context(), made(t, file("a", "a"), i), tar.NewWriter(io.Discard), "lines"), &broken, i.header.Name)
+		require.Equal(t, NameTaken, broken.Rule)
+	}
 }
