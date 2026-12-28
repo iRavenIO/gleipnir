@@ -1,0 +1,6 @@
+#!/bin/sh
+# line <name> <exit status> <seconds>
+set -eu
+sleep "$3"
+echo "the result of $1" > "$1.txt"
+exit "$2"

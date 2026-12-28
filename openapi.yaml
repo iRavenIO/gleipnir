@@ -120,6 +120,81 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/InputStatus" }
         "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/sets:
+    post:
+      summary: Create a set, the runs of a folder with a workflow (gleipnir.run.create)
+      description: "The same Idempotency-Key with the same request gives the first set and starts nothing. Send the folder to the set after this. When it is whole, the adapter makes the plan in a run of its own, and each line of the plan becomes a run on a fresh copy of the folder, at most two at once. The limits are those of each run. A set fails when its plan fails or breaks a rule, or when a line fails; the cause says which. A line that was interrupted is not run again."
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, pattern: "^[!-~]{1,128}$" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewSet" }
+      responses:
+        "201":
+          description: the set, or, for a repeat, the set as it is now
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Set" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/sets/{id}:
+    get:
+      summary: One set and its lines (gleipnir.run.read)
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: the set
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Set" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/sets/{id}/stop:
+    post:
+      summary: Stop a set and every run of it (gleipnir.run.control)
+      description: It ends soon after; read the set to see it. A repeat, or a set that has ended, changes nothing.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: the set as it is now
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Set" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/sets/{id}/inputs/{input}:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: input, in: path, required: true, schema: { type: string, enum: [workspace] } }
+    get:
+      summary: How much of the folder of a set is there (gleipnir.run.read)
+      responses:
+        "200":
+          description: what is there
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InputStatus" }
+        "default": { $ref: "#/components/responses/Error" }
+    put:
+      summary: Send the folder of a set, whole or in parts (gleipnir.run.create)
+      description: The rules are those of the inputs of a run.
+      parameters:
+        - { name: position, in: query, required: true, description: how many bytes come before this part, schema: { type: integer, minimum: 0 } }
+        - { name: Content-Length, in: header, required: true, schema: { type: integer, minimum: 1, maximum: 16777216 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: {}
+      responses:
+        "200":
+          description: what is there now
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InputStatus" }
+        "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/runs/{id}/result:
     get:
       summary: What came out of a run that has ended (gleipnir.run.read)
@@ -197,6 +272,50 @@ components:
       description: files in the folder that are given back whole, beside the patch. None is called patch. Together they have at most 2 GiB; a run with more fails, and its patch is kept.
       maxItems: 100
       items: { type: string }
+    NewSet:
+      type: object
+      required: [kind, adapter, scenario, inputs]
+      additionalProperties: false
+      properties:
+        kind: { type: string, enum: [flow] }
+        adapter: { type: string, description: the name of an adapter that the place offers }
+        scenario: { type: string, minLength: 1, maxLength: 200, description: "the name of a scenario, or all; it does not begin with - and has no control character" }
+        level: { type: string, enum: [normal], description: without it the default level of the place }
+        limits: { $ref: "#/components/schemas/Limits" }
+        place: { type: string, description: the id of a place; without it the first one }
+        inputs:
+          allOf: [{ $ref: "#/components/schemas/Inputs" }]
+          required: [workspace]
+    Set:
+      type: object
+      required: [id, owner, kind, adapter, scenario, level, limits, place, inputs, state, cause, plan, lines, created_at, ended_at]
+      additionalProperties: false
+      properties:
+        id: { type: string, pattern: "^set_" }
+        owner: { type: string, description: "the id of the user, or of the key when it acts for nobody" }
+        kind: { type: string, enum: [flow] }
+        adapter: { type: string }
+        scenario: { type: string }
+        level: { type: string, enum: [normal] }
+        limits: { $ref: "#/components/schemas/Limits" }
+        place: { type: string, pattern: "^plc_" }
+        inputs: { $ref: "#/components/schemas/Inputs" }
+        state: { type: string, enum: [planning, running, completed, failed, interrupted] }
+        cause: { type: [string, "null"], description: one sentence that says why the set ended }
+        plan: { $ref: "#/components/schemas/Line" }
+        lines: { type: array, items: { $ref: "#/components/schemas/Line" } }
+        created_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+    Line:
+      type: object
+      description: one line of the plan, or the plan itself, which has no name
+      required: [state, cause, run]
+      additionalProperties: false
+      properties:
+        name: { type: string, pattern: "^[a-z0-9_-]{1,64}$" }
+        state: { type: string, enum: [waiting, running, completed, failed, interrupted] }
+        cause: { type: [string, "null"] }
+        run: { type: [string, "null"], pattern: "^run_", description: the id of its run }
     InputStatus:
       type: object
       required: [bytes, declared_bytes]

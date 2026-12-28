@@ -9,7 +9,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
-const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at FROM gleipnir_runs"
+const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status FROM gleipnir_runs"
 
 const ended = "('completed', 'failed', 'interrupted')"
 
@@ -23,7 +23,7 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 		var r domain.Run
 		var command, limits, inputs, outputs, state string
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Kind, &r.Level, &r.Image, &command, &limits, &r.Place, &inputs, &outputs, &state, &r.Cause,
-			&r.CreatedAt, &r.EndedAt); err != nil {
+			&r.CreatedAt, &r.EndedAt, &r.ExitStatus); err != nil {
 			return nil, err
 		}
 		r.State = domain.State(state)
@@ -38,6 +38,11 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 
 // Create puts a run into the queue. The same key with the same hash gives the run that is there.
 func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (domain.Run, error) {
+	return s.create(ctx, r, key, hash, "")
+}
+
+// create also gives the run the folder of a set, if one is named: the parts stay where they are.
+func (s *Store) create(ctx context.Context, r domain.Run, key, hash, set string) (domain.Run, error) {
 	if r.Outputs == nil {
 		r.Outputs = []string{}
 	}
@@ -58,6 +63,10 @@ func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (dom
 		rq.Stmt{SQL: "INSERT INTO gleipnir_events (run_id, position, happened_at, type, state)" +
 			" SELECT ?, 1, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE id = ?) ON CONFLICT DO NOTHING",
 			Args: []any{r.ID, now, domain.EventState, string(domain.Queued), r.ID}},
+		rq.Stmt{SQL: "INSERT INTO gleipnir_input_parts (run_id, input, position, bytes, sha256, object, created_at)" +
+			" SELECT ?, input, position, bytes, sha256, object, created_at FROM gleipnir_input_parts" +
+			" WHERE run_id = ? AND EXISTS (SELECT 1 FROM gleipnir_runs WHERE id = ?) ON CONFLICT DO NOTHING",
+			Args: []any{r.ID, set, r.ID}},
 	); err != nil {
 		return domain.Run{}, err
 	}
@@ -115,7 +124,9 @@ type Move struct {
 	From, To       domain.State
 	Follower, Next string
 	Cause          string
-	Position       int64
+	// ExitStatus is for an end after a command that ended by itself.
+	ExitStatus *int64
+	Position   int64
 }
 
 func orNull(s string) *string {
@@ -137,10 +148,10 @@ func (s *Store) Move(ctx context.Context, m Move) error {
 		endedAt = &now
 	}
 	done, err := s.DB.Exec(ctx,
-		rq.Stmt{SQL: "UPDATE gleipnir_runs SET state = ?, cause = ?, follower = ?, updated_at = ?, ended_at = ?" +
+		rq.Stmt{SQL: "UPDATE gleipnir_runs SET state = ?, cause = ?, follower = ?, updated_at = ?, ended_at = ?, exit_status = ?" +
 			" WHERE tenant_id = ? AND id = ? AND state = ? AND follower IS ?" +
 			" AND NOT EXISTS (SELECT 1 FROM gleipnir_events WHERE run_id = ? AND position = ?)",
-			Args: []any{string(m.To), orNull(m.Cause), orNull(m.Next), now, endedAt, s.Tenant, m.Run, string(m.From), orNull(m.Follower),
+			Args: []any{string(m.To), orNull(m.Cause), orNull(m.Next), now, endedAt, m.ExitStatus, s.Tenant, m.Run, string(m.From), orNull(m.Follower),
 				m.Run, m.Position}},
 		rq.Stmt{SQL: "INSERT INTO gleipnir_events (run_id, position, happened_at, type, state, cause)" +
 			" SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ? AND follower IS ?)" +

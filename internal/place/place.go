@@ -14,7 +14,9 @@ const (
 
 // Job is one command to run.
 type Job struct {
-	Run     string
+	Run string
+	// Image is the name of an image that the place offers.
+	Image   string
 	Command []string
 	// Workspace opens the archive of the folder that the command works in. Without it the folder is empty. What it gives
 	// must be read to its end before the command starts: an error can come last.

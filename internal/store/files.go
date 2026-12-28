@@ -7,9 +7,9 @@ import (
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
-// Parts lists what arrived of an input, in order.
+// Parts lists what arrived of an input of a run or a set, in order.
 func (s *Store) Parts(ctx context.Context, run, input string) ([]domain.InputPart, error) {
-	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT position, bytes, sha256, object FROM gleipnir_input_parts" +
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT position, bytes, sha256, object, created_at FROM gleipnir_input_parts" +
 		" WHERE run_id = ? AND input = ? ORDER BY position", Args: []any{run, input}})
 	if err != nil {
 		return nil, err
@@ -17,7 +17,7 @@ func (s *Store) Parts(ctx context.Context, run, input string) ([]domain.InputPar
 	var out []domain.InputPart
 	for rows.Next() {
 		var p domain.InputPart
-		if err := rows.Scan(&p.Position, &p.Bytes, &p.SHA256, &p.Object); err != nil {
+		if err := rows.Scan(&p.Position, &p.Bytes, &p.SHA256, &p.Object, &p.At); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -25,14 +25,15 @@ func (s *Store) Parts(ctx context.Context, run, input string) ([]domain.InputPar
 	return out, nil
 }
 
-// AddPart notes a part whose bytes are in the object store, if it begins where the last one ended and the run still takes
-// inputs. It tells whether the part is there now.
+// AddPart notes a part whose bytes are in the object store, if it begins where the last one ended and the run or
+// the set still takes inputs. It tells whether the part is there now.
 func (s *Store) AddPart(ctx context.Context, run, input string, p domain.InputPart) (bool, error) {
 	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO gleipnir_input_parts (run_id, input, position, bytes, sha256, object, created_at)" +
-		" SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state IN (?, ?, ?))" +
+		" SELECT ?, ?, ?, ?, ?, ?, ? WHERE (EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state IN (?, ?, ?))" +
+		" OR EXISTS (SELECT 1 FROM gleipnir_sets WHERE tenant_id = ? AND id = ? AND state = ?))" +
 		" AND (SELECT COALESCE(SUM(bytes), 0) FROM gleipnir_input_parts WHERE run_id = ? AND input = ?) = ? ON CONFLICT DO NOTHING",
 		Args: []any{run, input, p.Position, p.Bytes, p.SHA256, p.Object, s.now(), s.Tenant, run, string(domain.Queued), string(domain.Preparing),
-			string(domain.Waiting), run, input, p.Position}}); err != nil {
+			string(domain.Waiting), s.Tenant, run, string(domain.SetPlanning), run, input, p.Position}}); err != nil {
 		return false, err
 	}
 	var n int64
@@ -75,17 +76,21 @@ func (s *Store) Result(ctx context.Context, run string) ([]domain.ResultPart, er
 	return out, nil
 }
 
-// WithOldFiles lists runs that ended longer ago than files are kept and whose files were not removed yet.
+// WithOldFiles lists runs and sets that ended longer ago than files are kept and whose files were not removed yet.
 func (s *Store) WithOldFiles(ctx context.Context, limit int) ([]string, error) {
-	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id FROM gleipnir_runs WHERE tenant_id = ? AND ended_at < ?" +
-		" AND files_removed_at IS NULL ORDER BY ended_at LIMIT ?", Args: []any{s.Tenant, s.now() - domain.KeepFiles.Milliseconds(), limit}})
+	const old = " WHERE tenant_id = ? AND ended_at < ? AND files_removed_at IS NULL"
+	before := s.now() - domain.KeepFiles.Milliseconds()
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, ended_at FROM gleipnir_runs" + old +
+		" UNION ALL SELECT id, ended_at FROM gleipnir_sets" + old + " ORDER BY ended_at LIMIT ?",
+		Args: []any{s.Tenant, before, s.Tenant, before, limit}})
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var endedAt int64
+		if err := rows.Scan(&id, &endedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, id)
@@ -93,7 +98,7 @@ func (s *Store) WithOldFiles(ctx context.Context, limit int) ([]string, error) {
 	return out, nil
 }
 
-// ForgetFiles removes what names files of a run. Output in the object store becomes a gap. It comes before the removal of
+// ForgetFiles removes what names files of a run or a set. Output in the object store becomes a gap. It comes before the removal of
 // the files, and FilesRemoved after it.
 func (s *Store) ForgetFiles(ctx context.Context, run string) error {
 	_, err := s.DB.Exec(ctx,
@@ -104,9 +109,10 @@ func (s *Store) ForgetFiles(ctx context.Context, run string) error {
 	return err
 }
 
-// FilesRemoved notes that a run has no files any more.
+// FilesRemoved notes that a run or a set has no files any more.
 func (s *Store) FilesRemoved(ctx context.Context, run string) error {
-	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_runs SET files_removed_at = ? WHERE tenant_id = ? AND id = ? AND files_removed_at IS NULL",
-		Args: []any{s.now(), s.Tenant, run}})
+	const removed = " SET files_removed_at = ? WHERE tenant_id = ? AND id = ? AND files_removed_at IS NULL"
+	args := []any{s.now(), s.Tenant, run}
+	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_runs" + removed, Args: args}, rq.Stmt{SQL: "UPDATE gleipnir_sets" + removed, Args: args})
 	return err
 }

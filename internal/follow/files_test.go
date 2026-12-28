@@ -17,6 +17,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/result"
 	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/testkit"
 )
 
@@ -221,10 +222,16 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	id := b.create(domain.Run{Command: []string{"say", strconv.Itoa(inStore + 9)}, Outputs: []string{"report"}})
 	b.ended(id)
 	stop()
-	require.Len(t, b.files.Keys(), 2)
+	set := domain.Set{ID: ids.New("set"), Owner: "usr_a", Inputs: domain.Inputs{Workspace: &domain.Upload{Bytes: 1}}}
+	_, err := b.store.CreateSet(t.Context(), set, "a", "")
+	require.NoError(t, err)
+	b.send(set.ID, 0, "a")
+	require.NoError(t, b.store.EndLine(t.Context(), set.ID, 0, domain.LineWaiting, domain.LineFailed, "An end."))
+	require.NoError(t, b.store.EndSet(t.Context(), set.ID, domain.SetPlanning, domain.SetFailed, "An end."))
+	require.Len(t, b.files.Keys(), 3)
 	clk.Add(domain.KeepFiles)
 	require.NoError(t, f.cleanOnce(t.Context()))
-	require.Len(t, b.files.Keys(), 2)
+	require.Len(t, b.files.Keys(), 3)
 	clk.Add(time.Minute)
 	b.files.Down(true)
 	require.Error(t, f.cleanOnce(t.Context()))

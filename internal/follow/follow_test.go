@@ -217,6 +217,12 @@ func TestFollow_EndsAndCauses(t *testing.T) {
 		id := b.queue(c.seconds, c.command...)
 		end, cause := b.ended(id)
 		require.Equal(t, c.end, end)
+		r := b.until(id, domain.State.Ended)
+		if c.command[0] == "exit" {
+			require.Equal(t, c.command[1], strconv.FormatInt(*r.ExitStatus, 10))
+		} else {
+			require.Nil(t, r.ExitStatus)
+		}
 		require.Equal(t, c.cause, cause)
 		require.Equal(t, []domain.State{domain.Queued, domain.Preparing, domain.Starting, domain.Running, domain.Ending, c.end}, b.states(id))
 	}

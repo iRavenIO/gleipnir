@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -71,11 +72,21 @@ func prepare(t *testing.T) *setup {
 	}
 	s.env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "ODIN_NAME=" + name, "ODIN_BASE_URL=" + s.issuer.Base,
 		"ODIN_TENANT_ID=" + s.issuer.Tenant, "ODIN_GLEIPNIR_DB_URL=" + stack.Var("ODIN_ODIN_DB_URL"),
-		"ODIN_CACHE_URL=" + stack.Var("ODIN_CACHE_URL"), "GLEIPNIR_PLACE=fake",
+		"ODIN_CACHE_URL=" + stack.Var("ODIN_CACHE_URL"), "GLEIPNIR_PLACE=fake", "GLEIPNIR_ADAPTERS=" + adapters(t),
 		"ODIN_QUEUE_URL=" + stack.Var("ODIN_QUEUE_URL"), "ODIN_KEYSERVICE_URL=" + stack.Var("ODIN_KEYSERVICE_URL"),
 		"ODIN_KEYSERVICE_TOKEN_FILE=" + stack.KeyServiceTokenFile()}
 	s.settings(store)
 	return s
+}
+
+// adapters is a folder that offers the stand-in adapter.
+func adapters(t *testing.T) string {
+	t.Helper()
+	bin, err := filepath.Abs("../../test/proof/adapter/bin")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink(bin, filepath.Join(dir, "stand-in")))
+	return dir
 }
 
 // installed writes the entry of an installation that is set up, and puts back what was there.
@@ -294,7 +305,7 @@ func TestMigrate_TwiceIsSame(t *testing.T) {
 	s := prepare(t)
 	s.migrate()
 	first := s.read(tables)
-	require.Len(t, first, 7)
+	require.Len(t, first, 9)
 	s.migrate()
 	require.Equal(t, first, s.read(tables))
 }

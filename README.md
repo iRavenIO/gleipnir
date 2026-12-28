@@ -6,7 +6,7 @@ The runner of Odin: a closed box on Kubernetes that will take a folder, a progra
 
 | Works | Not built |
 |---|---|
-| Create, list, read and stop a run of one command; a folder in, the changes out as a patch, and named outputs; its events with the output, up to 64 MiB; a time limit; a cause for every end | The closed box on Kubernetes, keys, agents, workflows, the chart |
+| Create, list, read and stop a run of one command; a folder in, the changes out as a patch, and named outputs; its events with the output, up to 64 MiB; a time limit; a cause for every end; a set of runs for a folder with a workflow | The closed box on Kubernetes, keys, agents, the report of a set, images of adapters, the chart |
 
 ## What it will do
 
@@ -36,7 +36,7 @@ gleipnir api        # answers the routes
 gleipnir follow     # takes runs from the queue and drives them to their end
 ```
 
-Each command needs `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_GLEIPNIR_DB_URL` and `ODIN_CACHE_URL`. `follow` also needs `GLEIPNIR_PLACE`, the kind of the place where runs happen. The only kind today is `fake`: it runs a command as an ordinary process of the machine and **closes nothing in**. It is only in a program built with `-tags fakeplace`; every other program refuses to start with it.
+Each command needs `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_GLEIPNIR_DB_URL` and `ODIN_CACHE_URL`. `follow` also needs `GLEIPNIR_PLACE`, the kind of the place where runs happen. The only kind today is `fake`: it runs a command as an ordinary process of the machine and **closes nothing in**. It is only in a program built with `-tags fakeplace`; every other program refuses to start with it. For `fake`, `GLEIPNIR_ADAPTERS` can name a folder that holds a folder of programs for each adapter, like [`test/proof/adapter`](test/proof/adapter).
 
 `api` and `follow` also need `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL`, and `ODIN_KEYSERVICE_ROLE` or `ODIN_KEYSERVICE_TOKEN_FILE`. With them they read the settings of the installation, which name the object store, and are not ready before.
 
@@ -60,6 +60,26 @@ tar -cf folder.tar -C my-folder .
 - A binary file is in the patch with its new content only, so the patch cannot be applied in reverse.
 - Files and results are removed 30 days after the end.
 - Output waits in the memory of `follow` until it is stored: at most 64 MiB for each of the 8 runs that one copy drives.
+
+## A folder with a workflow
+
+```sh
+# POST /gleipnir/v1/sets with "kind":"flow", "adapter":"<name>", "scenario":"<name>" or "all", and "inputs" as above
+# PUT  /gleipnir/v1/sets/<id>/inputs/workspace?position=0    the folder, once for all runs of the set
+# GET  /gleipnir/v1/sets/<id>                                the state of the set and of each line, with its run
+# POST /gleipnir/v1/sets/<id>/stop                           stops every run of it
+```
+
+Gleipnir does not know the workflow tool. An **adapter** does, an image that the place offers. Its command `plan --scenario <name or all>` leaves a `plan.json`:
+
+```json
+{"lines":[{"name":"checkout","command":["line","checkout"]}]}
+```
+
+- Each line becomes a run of the adapter with that command, on a fresh copy of the folder. At most two lines of a set run at once, in no promised order.
+- A plan has 1 to 1,000 lines and at most 1 MiB. The names are unique, 1 to 64 characters of `a-z`, `0-9`, `-` and `_`. A plan that breaks a rule fails the set, and the cause names the rule.
+- A line that fails does not stop the others. With the exit status 75 a line says that it waits for a person; this version cannot do that, so the line fails.
+- A line that was interrupted is not run again.
 
 ## Part of Odin
 

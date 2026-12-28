@@ -29,7 +29,10 @@ const (
 )
 
 // Place is the place of the kind fake.
-type Place struct{}
+type Place struct {
+	// Adapters is a folder with a folder of programs for each image that is an adapter.
+	Adapters string
+}
 
 type work struct {
 	cmd  *exec.Cmd
@@ -85,14 +88,24 @@ func prepare(ctx context.Context, job place.Job) (_ string, _ *result.Base, err 
 }
 
 // Start runs the command. It gets nothing of this program's own environment.
-func (Place) Start(ctx context.Context, job place.Job) (place.Work, error) {
+func (p Place) Start(ctx context.Context, job place.Job) (place.Work, error) {
 	dir, base, err := prepare(ctx, job)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(job.Command[0], job.Command[1:]...)
+	program, search := job.Command[0], "/usr/local/bin:/usr/bin:/bin"
+	if job.Image != domain.ImageStandard && job.Image != "" {
+		programs := filepath.Join(p.Adapters, job.Image)
+		search = programs + ":" + search
+		if own := filepath.Join(programs, program); filepath.Base(program) == program {
+			if _, err := os.Stat(own); err == nil {
+				program = own
+			}
+		}
+	}
+	cmd := exec.Command(program, job.Command[1:]...)
 	cmd.Dir = filepath.Join(dir, workspace)
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + filepath.Join(dir, home), marker + "=" + job.Run}
+	cmd.Env = []string{"PATH=" + search, "HOME=" + filepath.Join(dir, home), marker + "=" + job.Run}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var readers, writers []*os.File
 	closeAll := func(files []*os.File) {

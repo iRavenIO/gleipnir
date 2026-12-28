@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -94,12 +95,23 @@ func (r Request) Check() string {
 		return "image"
 	case !commandAllowed(r.Command):
 		return "command"
-	case r.Limits.TimeSeconds < 1 || r.Limits.TimeSeconds > MostTime:
-		return "limits.time_seconds"
+	case r.Limits.check() != "":
+		return r.Limits.check()
 	case !outputsAllowed(r.Outputs):
 		return "outputs"
 	}
-	if w := r.Inputs.Workspace; w != nil {
+	return r.Inputs.check()
+}
+
+func (l Limits) check() string {
+	if l.TimeSeconds < 1 || l.TimeSeconds > MostTime {
+		return "limits.time_seconds"
+	}
+	return ""
+}
+
+func (i Inputs) check() string {
+	if w := i.Workspace; w != nil {
 		if w.Bytes < 1 || w.Bytes > mostArchive {
 			return "inputs.workspace.bytes"
 		}
@@ -154,6 +166,8 @@ type Run struct {
 	Cause                         *string
 	CreatedAt                     int64
 	EndedAt                       *int64
+	// ExitStatus is that of the command, if it ended by itself.
+	ExitStatus *int64
 }
 
 // The types of an event.
@@ -181,6 +195,13 @@ type Event struct {
 type InputPart struct {
 	Position, Bytes int64
 	SHA256, Object  string
+	// At is when it arrived.
+	At int64
+}
+
+// NotArrived is the cause of what ended because its folder did not come.
+func NotArrived(have, declared int64) string {
+	return fmt.Sprintf("The folder did not arrive in time: %d of %d bytes came.", have, declared)
 }
 
 // ResultPart is the patch or a named output of a run. Number is its place in the object store.
