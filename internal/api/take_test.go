@@ -139,8 +139,8 @@ func (m *controller) started(run string, position int64) string {
 // anotherLife is a count that no database here gave.
 const anotherLife = "lif_00000000000000000000000000.7"
 
-// restore says what the leader holds, and goes on from the count that it gets for it.
-func (m *controller) restore(held map[string]any) (unknown []string, code string) {
+// waits gives the name of the restore that is open.
+func (m *controller) waits() string {
 	m.c.t.Helper()
 	b, err := json.Marshal(m.lead(map[string]any{"want": 1}))
 	require.NoError(m.c.t, err)
@@ -153,7 +153,13 @@ func (m *controller) restore(held map[string]any) (unknown []string, code string
 	}
 	require.NoError(m.c.t, json.Unmarshal(raw, &e))
 	require.Equal(m.c.t, "restored", e.Error.Code)
-	held["restore"] = e.Error.Details.Restore
+	return e.Error.Details.Restore
+}
+
+// restore says what the leader holds, and goes on from the count that it gets for it.
+func (m *controller) restore(held map[string]any) (unknown []string, code string) {
+	m.c.t.Helper()
+	held["restore"] = m.waits()
 	var out struct {
 		Unknown []string
 		Seen    string
@@ -546,6 +552,89 @@ func TestRestored_ANewRoundHidesNoAge(t *testing.T) {
 			require.Empty(t, a.Runs)
 		})
 	}
+}
+
+// backup keeps all tables as they are, and gives what puts them back.
+func (c *clusters) backup() (putBack func()) {
+	c.t.Helper()
+	rows, err := c.store.DB.Query(c.t.Context(), rq.Strong, rq.Stmt{SQL: `SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'gleipnir\_%' ESCAPE '\'`})
+	require.NoError(c.t, err)
+	var stmts []rq.Stmt
+	for rows.Next() {
+		var name string
+		require.NoError(c.t, rows.Scan(&name))
+		if strings.HasSuffix(name, "_migrations") || strings.HasPrefix(name, "gleipnir_old_") {
+			continue
+		}
+		c.write("DROP TABLE IF EXISTS gleipnir_old_" + name)
+		c.write("CREATE TABLE gleipnir_old_" + name + " AS SELECT * FROM " + name)
+		stmts = append(stmts, rq.Stmt{SQL: "DELETE FROM " + name}, rq.Stmt{SQL: "INSERT INTO " + name + " SELECT * FROM gleipnir_old_" + name})
+	}
+	return func() {
+		c.t.Helper()
+		_, err := c.store.DB.Exec(c.t.Context(), stmts...)
+		require.NoError(c.t, err)
+	}
+}
+
+// A backup is made while a restore is open. Then the restore ends, runs are created, taken, run and end, and that backup is put back.
+func TestRestored_ABackupFromTheMiddle(t *testing.T) {
+	c := openClusters(t)
+	m, _ := c.controller(true)
+	who := c.person()
+	_, code := m.take(1)
+	require.Empty(t, code)
+	since := func(more map[string]any) map[string]any {
+		held := map[string]any{"log_whole_since": c.clock.Now().Add(-100 * time.Hour).UTC().Format(time.RFC3339)}
+		for k, v := range more {
+			held[k] = v
+		}
+		return held
+	}
+	m.seen = anotherLife
+	_, code = m.take(1)
+	require.Equal(t, "restored", code)
+	c.clock.Add(time.Minute)
+	made := c.ask(who, 2, hi)
+	again := c.backup()
+	c.server.Twice(true)
+
+	// While the restore is open the leader calls on with the same count. That marks nothing anew.
+	c.clock.Add(72 * time.Hour)
+	first := m.waits()
+	require.Equal(t, first, m.waits())
+	_, code = m.restore(since(nil))
+	require.Empty(t, code)
+	state, _ := c.state(made[0])
+	require.Equal(t, "queued", state, "it was created after the restore began")
+	a, code := m.take(1)
+	require.Empty(t, code)
+	require.Equal(t, made[:1], a.ids())
+	require.Empty(t, m.place(made[0], 1))
+	require.Empty(t, m.say("ended", made[0], 1, 1))
+	c.clock.Add(72 * time.Hour)
+
+	c.server.Twice(false)
+	again()
+	c.server.Twice(true)
+	second := m.waits()
+	require.NotEqual(t, first, second)
+	require.Equal(t, second, m.waits())
+	// A call for the restore that is over comes late.
+	require.Equal(t, "restored", m.ask("POST", "restored", m.lead(since(map[string]any{"restore": first, "runs": made})), nil))
+	require.Equal(t, second, m.waits())
+	_, code = m.restore(since(nil))
+	require.Empty(t, code)
+	for _, id := range made {
+		state, cause := c.state(id)
+		require.Equal(t, "interrupted", state)
+		require.Equal(t, domain.RestoredCause, cause)
+		require.Equal(t, []string{"queued", "interrupted"}, c.states(id))
+	}
+	after := c.ask(c.person(), 1, hi)
+	a, code = m.take(5)
+	require.Empty(t, code)
+	require.Equal(t, after, a.ids())
 }
 
 // Neither a leader that lies about its count, nor a copy of the program whose clock was days ahead, keeps the next one out.

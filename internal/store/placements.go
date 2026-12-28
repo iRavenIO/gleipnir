@@ -89,8 +89,11 @@ func (s *Store) as(l Leader) []any { return []any{s.Tenant, l.List.Round, l.Term
 func (s *Store) fence(l Leader) []rq.Stmt {
 	now := s.now()
 	const same = "(SELECT MAX(version) FROM gleipnir_member_changes WHERE tenant_id = ?) = ?"
-	// other is true when the leader counts what this database does not.
-	const other = "restored_from IS NULL AND ? <> '' AND (life <> ? OR takes < ?)"
+	// other is true when the leader counts what this database does not. While a restore is open, that is any count but the one that began it: the
+	// leader gets no new one before the restore is over, so this database is a backup from the middle of it.
+	const other = "? <> '' AND CASE WHEN restored_from IS NULL THEN life <> ? OR takes < ? ELSE restored_life <> ? OR restored_takes < ? END"
+	seen := []any{l.Seen.Life, l.Seen.Life, l.Seen.N, l.Seen.Life, l.Seen.N}
+	name := ids.New("lif")
 	return []rq.Stmt{
 		{SQL: "INSERT INTO gleipnir_leading (tenant_id, round, term, seen_at, lived_at, leader, went_back, life, takes, last_take)" +
 			" SELECT ?, ?, 0, ?, 0, '', 0, ?, 0, '' WHERE " + same +
@@ -98,14 +101,18 @@ func (s *Store) fence(l Leader) []rq.Stmt {
 			" WHERE excluded.round > gleipnir_leading.round",
 			Args: []any{s.Tenant, l.List.Round, now, ids.New("lif"), s.Tenant, l.List.Version}},
 		// lived_at on the right is still the moment before this call: the last at which this database is known to have lived.
+		// Each restore gets a life of its own, so that a late call for another one changes nothing. The life before is in it, since this write
+		// may arrive once more when the restore that it began is over.
 		// A new round leaves it as it is, and one far ahead of this clock says nothing. The clock
 		// of another copy may be a little ahead.
 		{SQL: "UPDATE gleipnir_leading SET" +
-			" restored_from = CASE WHEN " + other + " THEN CASE WHEN lived_at > ? THEN 0 ELSE MIN(lived_at, ?) END ELSE restored_from END," +
-			" restored_at = CASE WHEN " + other + " THEN ? ELSE restored_at END, term = ?, leader = ?, seen_at = ?, lived_at = ?" +
+			" restored_from = CASE WHEN " + other + " THEN CASE WHEN lived_at > ? THEN 0 ELSE MIN(lived_at, ?, COALESCE(restored_from, lived_at)) END ELSE restored_from END," +
+			" restored_at = CASE WHEN " + other + " THEN ? ELSE restored_at END, life = CASE WHEN " + other +
+			" THEN CASE WHEN restored_from IS NULL THEN ? || '/' || life ELSE ? END ELSE life END," +
+			" restored_life = CASE WHEN " + other + " THEN ? ELSE restored_life END, restored_takes = CASE WHEN " + other + " THEN ? ELSE restored_takes END, term = ?, leader = ?, seen_at = ?, lived_at = ?" +
 			" WHERE tenant_id = ? AND round = ? AND (term < ? OR term = ? AND leader = ?) AND ? <= term + ? + MAX(0, ? - seen_at) / ? AND " + same,
-			Args: []any{l.Seen.Life, l.Seen.Life, l.Seen.N, now + domain.WrongClock.Milliseconds(), now, l.Seen.Life, l.Seen.Life, l.Seen.N, now, l.Term, l.Member, now, now,
-				s.Tenant, l.List.Round, l.Term, l.Term, l.Member, l.Term, mostAbove, now, mostOften.Milliseconds(), s.Tenant, l.List.Version}},
+			Args: slices.Concat(seen, []any{now + domain.WrongClock.Milliseconds(), now}, seen, []any{now}, seen, []any{name, name}, seen, []any{l.Seen.Life}, seen,
+				[]any{l.Seen.N, l.Term, l.Member, now, now, s.Tenant, l.List.Round, l.Term, l.Term, l.Member, l.Term, mostAbove, now, mostOften.Milliseconds(), s.Tenant, l.List.Version})},
 	}
 }
 
