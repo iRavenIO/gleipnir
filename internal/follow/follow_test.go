@@ -465,7 +465,6 @@ func TestMoveOld_ShortReads(t *testing.T) {
 	require.Equal(t, domain.Event{Position: 3, At: 1, Type: domain.EventGap, Bytes: 5}, events[1])
 }
 
-// The files of a run are removed after 30 days, whatever moves its old output at that time.
 // timed refuses to move output without an end to it: files are removed an hour later.
 type timed struct {
 	files.Store
@@ -479,6 +478,7 @@ func (s timed) Put(ctx context.Context, key string, r io.Reader, size int64) err
 	return s.Store.Put(ctx, key, r, size)
 }
 
+// The files of a run are removed after 30 days, whatever moves its old output at that time.
 func TestMoveOld_OfAnOldRun(t *testing.T) {
 	for name, set := range map[string]bool{"of no set": false, "of a set": true} {
 		t.Run(name, func(t *testing.T) {

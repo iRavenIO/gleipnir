@@ -1,0 +1,14 @@
+Gleipnir
+Licensed under the Apache License 2.0. See LICENSE.
+
+This product contains these libraries, unchanged, under the Mozilla Public License 2.0
+(https://www.mozilla.org/MPL/2.0/). Their source is at the addresses below.
+
+github.com/hashicorp/raft v1.8.0
+https://github.com/hashicorp/raft/tree/v1.8.0
+
+github.com/hashicorp/go-immutable-radix v1.3.1
+https://github.com/hashicorp/go-immutable-radix/tree/v1.3.1
+
+github.com/hashicorp/golang-lru v1.0.2
+https://github.com/hashicorp/golang-lru/tree/v1.0.2
