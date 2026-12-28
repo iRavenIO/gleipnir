@@ -2,7 +2,7 @@
 
 The runner of Odin: a closed box on Kubernetes that will take a folder, a program, an agent or a workflow, run it, and give back the changes.
 
-**This is the beginning. Nothing here closes a program in yet, and there is no release.** The program has its API and drives a run from the queue to its end, but only in a stand-in place for tests.
+**This is the beginning. Nothing here closes a program in yet.** A release 0.x is for trying the API, not for running work of others. The program has its API and drives a run from the queue to its end, but only in a stand-in place for tests.
 
 | Works | Not built |
 |---|---|
