@@ -14,18 +14,19 @@ import (
 	"github.com/iRavenIO/odin/pkg/logx"
 )
 
-// Follower is one copy of the service. Several work side by side: each run has one follower at a time.
-type Follower struct {
-	ID    string
+// Member is the member that lives inside this program: it takes runs in, places them through a log in memory, and starts each.
+// One copy of the program at a time speaks for it. The others wait until that one is gone, and never touch the runs that it had.
+type Member struct {
+	// Copy names this copy of the program.
+	Copy  string
 	Store *store.Store
 	Place place.Place
 	Files files.Store
-	// Row is the place in the table; it is made at the start if it is not there.
+	// Row is the member in the table; it is made at the start if it is not there.
 	Row store.Place
 	// AtOnce is how many runs this copy drives at once.
 	AtOnce int
-	// Every is the time between two looks at the queue, and Lost the time without a sign of life after which another
-	// copy takes over the runs of this one.
+	// Every is the time between two looks at the queue, and Lost the time without a call after which another copy may speak.
 	Every, Lost time.Duration
 	// Patience is how long a run waits for the next part of its inputs, and InputsIn how long for all of them.
 	Patience, InputsIn time.Duration
@@ -33,15 +34,21 @@ type Follower struct {
 	// long the result may take.
 	OutputIn, ResultIn time.Duration
 
-	mu   sync.Mutex
+	mu sync.Mutex
+	// log holds what this copy placed and what has no end yet, and last is the position of its last entry. mine are those of the
+	// runs that are on their way.
+	log  map[string]*trip
+	last int64
 	mine map[string]*trip
 	// busy counts the runs that have one of the AtOnce slots, ready those that wait for one with all their inputs, and
 	// waiting those that wait for inputs.
 	busy, ready, waiting int
 
-	seen   time.Time
-	placed bool
-	// guard ends the runs of this copy unless a sign of life puts it off.
+	// id is that of the member while this copy speaks for it.
+	id     string
+	called time.Time
+	made   bool
+	// guard ends the runs of this copy unless a call puts it off.
 	guard *time.Timer
 	work  sync.WaitGroup
 }
@@ -54,18 +61,18 @@ var (
 	errStop = errors.New("the owner of the run stopped it")
 	errTime = errors.New("the run reached its time limit")
 	errDown = errors.New("the runner was shut down")
-	errGone = errors.New("the run has another follower")
+	errGone = errors.New("another copy speaks for the member")
 )
 
 // Run works until ctx ends. Then it ends its runs, writes that down and returns.
-func (f *Follower) Run(ctx context.Context) {
-	f.mine = map[string]*trip{}
-	f.seen = time.Now()
-	f.work.Go(func() { f.clean(ctx) })
-	t := time.NewTicker(f.Every)
+func (m *Member) Run(ctx context.Context) {
+	m.log, m.mine = map[string]*trip{}, map[string]*trip{}
+	m.work.Go(func() { m.clean(ctx) })
+	m.work.Go(func() { m.moveOld(ctx) })
+	t := time.NewTicker(m.Every)
 	defer t.Stop()
 	for ctx.Err() == nil {
-		if err := f.look(ctx); err != nil && ctx.Err() == nil {
+		if err := m.look(ctx); err != nil && ctx.Err() == nil {
 			logx.Event(ctx, "follow.look_failed", logx.ErrorKind("store"))
 		}
 		select {
@@ -73,131 +80,188 @@ func (f *Follower) Run(ctx context.Context) {
 		case <-ctx.Done():
 		}
 	}
-	f.end(errDown)
-	f.work.Wait()
-	if f.guard != nil {
-		f.guard.Stop()
+	m.end(errDown)
+	m.work.Wait()
+	if m.guard != nil {
+		m.guard.Stop()
+	}
+	if m.id != "" {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), silentIn)
+		defer cancel()
+		if err := m.Store.Silent(ctx, m.Copy); err != nil {
+			logx.Event(ctx, "follow.not_silent", logx.ErrorKind("store"))
+		}
 	}
 }
 
-func (f *Follower) end(why error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, t := range f.mine {
+// silentIn is how long the last word of a copy may take. Without it another copy waits for the time Lost.
+const silentIn = 2 * time.Second
+
+func (m *Member) end(why error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.mine {
 		t.cancel(why)
 		t.leave()
 	}
 }
 
-func (f *Follower) driving(run string) *trip {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.mine[run]
+func (m *Member) driving(run string) *trip {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.mine[run]
 }
 
-func (f *Follower) room() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.AtOnce - f.busy - f.ready
+func (m *Member) room() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.AtOnce - m.busy - m.ready
 }
 
 // mayWait tells whether this copy takes one more run that waits for its inputs.
-func (f *Follower) mayWait() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.waiting < mostWaiting
+func (m *Member) mayWait() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.waiting < mostWaiting
 }
 
-func (f *Follower) look(ctx context.Context) error {
-	// A store that hangs must not hide that this copy could not sign.
-	ctx, stopLook := context.WithTimeout(ctx, f.Lost/3)
+func (m *Member) look(ctx context.Context) error {
+	// A store that hangs must not hide that this copy could not call.
+	ctx, stopLook := context.WithTimeout(ctx, m.Lost/3)
 	defer stopLook()
-	if err := f.sign(ctx); err != nil {
+	if err := m.speak(ctx); err != nil {
 		return err
 	}
-	if !f.placed {
-		if err := f.Store.EnsurePlace(ctx, f.Row); err != nil {
-			return err
-		}
-		f.placed = true
+	// The way of these ended before the database answered, so their end is still to be written, whoever speaks now.
+	for _, t := range m.unfinished() {
+		m.drive(ctx, t.run, t, m.close)
 	}
-	held, stop, err := f.Store.Held(ctx, f.ID)
+	if m.id == "" {
+		return nil
+	}
+	open, err := m.Store.Inside(ctx, m.id, m.Copy)
 	if err != nil {
 		return err
 	}
-	for _, r := range held {
-		if t := f.driving(r.ID); t == nil {
-			// Its way ended before the store answered, so its end is still to be written.
-			f.drive(ctx, r, f.close)
-		} else if stop[r.ID] {
+	for _, p := range open {
+		if !m.has(p.Run) {
+			// It was placed by a write whose answer came too late, so nothing of it was started.
+			m.drive(ctx, domain.Run{ID: p.Run, Owner: p.Owner}, &trip{on: p.Placement, found: true}, m.close)
+		} else if t := m.driving(p.Run); p.Stop && t != nil {
 			t.cancel(errStop)
 		}
 	}
-	if room := f.room(); room > 0 {
-		left, err := f.Store.Adopt(ctx, f.ID, f.Row.Kind, f.Lost, room)
-		for _, r := range left {
-			f.drive(ctx, r, f.close)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	if room := f.room(); room > 0 {
-		queued, err := f.Store.InQueue(ctx, f.Row.Kind, f.mayWait(), room)
+	if room := m.room(); room > 0 {
+		queued, err := m.Store.InQueue(ctx, m.id, m.mayWait(), room)
 		if err != nil {
 			return err
 		}
 		for _, r := range queued {
-			f.drive(ctx, r, f.follow)
+			m.drive(ctx, r, nil, m.follow)
 		}
 	}
 	return nil
 }
 
-// sign says that this copy lives. Without a sign for the time Lost another copy takes its runs, so the guard ends them
-// before that, whatever the store does meanwhile.
-func (f *Follower) sign(ctx context.Context) error {
-	if time.Since(f.seen) < f.Lost/6 && f.placed {
+// has tells whether a run stands in the log.
+func (m *Member) has(run string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.log[run] != nil
+}
+
+func (m *Member) unfinished() (out []*trip) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, t := range m.log {
+		if m.mine[id] == nil {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// speak calls for the member. Without a call for the time Lost another copy speaks, so the guard ends the runs of this one before that,
+// whatever the database does meanwhile.
+func (m *Member) speak(ctx context.Context) error {
+	if !m.made {
+		if err := m.Store.EnsurePlace(ctx, m.Row); err != nil {
+			return err
+		}
+		m.made = true
+	}
+	if !m.called.IsZero() && time.Since(m.called) < m.Lost/6 {
 		return nil
 	}
 	now := time.Now()
-	if err := f.Store.Seen(ctx, f.ID); err != nil {
+	id, last, err := m.Store.Speak(ctx, m.Row.Name, m.Copy, m.Lost)
+	if err != nil {
 		return err
 	}
-	f.seen = now
-	left := time.Until(now.Add(f.Lost * 2 / 3))
-	if f.guard == nil {
-		f.guard = time.AfterFunc(left, func() { f.end(errGone) })
+	if m.called = now; id == "" {
+		if m.id != "" {
+			m.id = ""
+			m.end(errGone)
+		}
+		return nil
+	}
+	m.id = id
+	m.mu.Lock()
+	m.last = max(m.last, last)
+	m.mu.Unlock()
+	left := time.Until(now.Add(m.Lost * 2 / 3))
+	if m.guard == nil {
+		m.guard = time.AfterFunc(left, func() { m.end(errGone) })
 	} else {
-		f.guard.Reset(left)
+		m.guard.Reset(left)
 	}
 	return nil
 }
 
-// drive sends a run on its way, unless it is on its way: what was read of it may be older than that.
-func (f *Follower) drive(ctx context.Context, r domain.Run, how func(context.Context, *trip)) {
+// enter puts a run into the log and gives its placement.
+func (m *Member) enter(t *trip) domain.Placement {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.last++
+	m.log[t.run.ID] = t
+	return domain.Placement{Number: domain.PlaceNumber{Position: m.last}, Run: t.run.ID, Member: t.member}
+}
+
+// forget removes a run from the log: its end is written, or it is not placed here.
+func (m *Member) forget(run string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.log, run)
+}
+
+// drive sends a run on its way, unless it is on its way: what was read of it may be older than that. was is its earlier way here, if
+// it had one.
+func (m *Member) drive(ctx context.Context, r domain.Run, was *trip, how func(context.Context, *trip)) {
 	// The run outlives ctx by the time it takes to write its end down.
 	own, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	here, leave := context.WithCancel(context.WithoutCancel(ctx))
-	t := &trip{f: f, run: r, state: r.State, cancel: cancel, here: here, leave: leave, slot: true}
-	f.mu.Lock()
-	if f.mine[r.ID] != nil {
-		f.mu.Unlock()
+	t := &trip{m: m, run: r, member: m.id, state: r.State, cancel: cancel, here: here, leave: leave, slot: true}
+	if was != nil {
+		t.on, t.position, t.leftOut, t.doubt, t.found = was.on, was.position, was.leftOut, was.doubt, was.found
+	}
+	m.mu.Lock()
+	if m.mine[r.ID] != nil {
+		m.mu.Unlock()
 		cancel(nil)
 		leave()
 		return
 	}
-	f.mine[r.ID] = t
-	f.busy++
-	f.mu.Unlock()
-	f.work.Go(func() {
+	m.mine[r.ID] = t
+	m.busy++
+	m.mu.Unlock()
+	m.work.Go(func() {
 		defer func() {
-			f.mu.Lock()
-			delete(f.mine, r.ID)
+			m.mu.Lock()
+			delete(m.mine, r.ID)
 			if t.slot {
-				f.busy--
+				m.busy--
 			}
-			f.mu.Unlock()
+			m.mu.Unlock()
 			cancel(nil)
 			leave()
 		}()

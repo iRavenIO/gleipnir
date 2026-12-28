@@ -38,7 +38,7 @@ func Of(id string) string {
 // Input is the folder of the parts of an input, in the folder of a run or a set.
 func Input(of, input string) string { return of + "inputs/" + input + "/" }
 
-// Output is the output that the event at a position holds, in the folder of a run.
+// Output is where an older release kept the output of the event at a position, in the folder of a run.
 func Output(of string, position int64) string {
 	return of + "output/" + strconv.FormatInt(position, 10)
 }

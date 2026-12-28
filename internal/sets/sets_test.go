@@ -13,13 +13,14 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/filestest"
 	"github.com/iRavenIO/gleipnir/internal/rqtest"
 	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/gleipnir/internal/storetest"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/testkit"
 )
 
 const owner = "usr_a"
 
-// bench has two copies of the keeper that look one after the other. The test itself is the follower of the runs.
+// bench has two copies of the keeper that look one after the other. The test itself is the member that has the runs.
 type bench struct {
 	t      *testing.T
 	store  *store.Store
@@ -80,28 +81,28 @@ func (b *bench) set(id string) (domain.Set, []domain.Line) {
 
 func (b *bench) queued() []domain.Run {
 	b.t.Helper()
-	runs, err := b.store.InQueue(b.t.Context(), "test", true, 200)
+	runs, err := b.store.InQueue(b.t.Context(), b.place, true, 200)
 	require.NoError(b.t, err)
 	return runs
 }
 
-// ends drives a queued run to its end, as a follower does. plan, if there is one, is what it leaves.
+// ends drives a queued run to its end, as a member does. plan, if there is one, is what it leaves.
 func (b *bench) ends(r domain.Run, end domain.State, status int64, left string) {
 	b.t.Helper()
 	ctx := b.t.Context()
-	from, follower := domain.Queued, ""
-	for i, to := range []domain.State{domain.Preparing, domain.Starting, domain.Running, domain.Ending, end} {
-		m := store.Move{Run: r.ID, From: from, To: to, Follower: follower, Next: "cpy_a", Position: int64(i) + 2}
+	on, from := storetest.Place(b.t, b.store, "test", r.ID), domain.Preparing
+	for i, to := range []domain.State{domain.Starting, domain.Running, domain.Ending, end} {
+		m := store.Move{Run: r.ID, From: from, To: to, On: on, Position: int64(i) + 3}
 		if to == end {
 			m.Cause, m.ExitStatus = "An end.", &status
 			if left != "" {
 				p := domain.ResultPart{Number: 1, Name: r.Outputs[0], Bytes: int64(len(left))}
 				require.NoError(b.t, b.files.Put(ctx, files.Result(files.OfRun(r), 1), strings.NewReader(left), p.Bytes))
-				require.NoError(b.t, b.store.KeepResult(ctx, r.ID, "cpy_a", []domain.ResultPart{{Name: "patch"}, p}))
+				require.NoError(b.t, b.store.KeepResult(ctx, on, []domain.ResultPart{{Name: "patch"}, p}))
 			}
 		}
 		require.NoError(b.t, b.store.Move(ctx, m))
-		from, follower = to, "cpy_a"
+		from = to
 	}
 }
 

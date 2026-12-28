@@ -27,6 +27,8 @@ type Server struct {
 	down  atomic.Bool
 	// Refused counts the requests that came while the stand-in was down.
 	Refused atomic.Int64
+	// Writes counts the writes that arrived.
+	Writes atomic.Int64
 }
 
 // Twice makes every write arrive twice, as it does when the first answer is lost.
@@ -82,6 +84,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	do := s.query
 	if strings.HasPrefix(r.URL.Path, "/db/execute") {
+		s.Writes.Add(1)
 		do = s.execute
 		if s.twice.Load() {
 			_, _ = do(r.Context(), stmts)

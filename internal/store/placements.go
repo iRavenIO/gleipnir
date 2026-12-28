@@ -268,7 +268,7 @@ func (s *Store) Open(ctx context.Context, l Leader) ([]Taken, []domain.Placement
 
 func (s *Store) placements(ctx context.Context, sql string, args ...any) ([]domain.Placement, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT p.round, p.position, p.run_id, p.member_id, p.state, p.placed_at, p.needs_at, p.started_at," +
-		" p.ended_at, COALESCE(r.owner, ''), COALESCE(r.state, ''), COALESCE(r.limits, '{}')" +
+		" p.ended_at, p.cut_off_at, COALESCE(r.owner, ''), COALESCE(r.state, ''), COALESCE(r.limits, '{}')" +
 		" FROM gleipnir_placements p LEFT JOIN gleipnir_runs r ON r.id = p.run_id" + sql, Args: args})
 	if err != nil {
 		return nil, err
@@ -277,7 +277,7 @@ func (s *Store) placements(ctx context.Context, sql string, args ...any) ([]doma
 	for rows.Next() {
 		var p domain.Placement
 		var state, run, limits string
-		if err := rows.Scan(&p.Number.Round, &p.Number.Position, &p.Run, &p.Member, &state, &p.PlacedAt, &p.NeedsAt, &p.StartedAt, &p.EndedAt,
+		if err := rows.Scan(&p.Number.Round, &p.Number.Position, &p.Run, &p.Member, &state, &p.PlacedAt, &p.NeedsAt, &p.StartedAt, &p.EndedAt, &p.CutOffAt,
 			&p.Owner, &run, &limits); err != nil {
 			return nil, err
 		}
@@ -293,7 +293,7 @@ func (s *Store) placements(ctx context.Context, sql string, args ...any) ([]doma
 // PlacementsOf lists the placements on a member, the newest number first, behind a number unless that is zero.
 func (s *Store) PlacementsOf(ctx context.Context, member string, before domain.PlaceNumber, limit int) ([]domain.Placement, error) {
 	sql, args := " WHERE p.tenant_id = ? AND p.member_id = ?", []any{s.Tenant, member}
-	if before.Round > 0 {
+	if before.Position > 0 {
 		sql += " AND (p.round, p.position) < (?, ?)"
 		args = append(args, before.Round, before.Position)
 	}
@@ -303,17 +303,10 @@ func (s *Store) PlacementsOf(ctx context.Context, member string, before domain.P
 // onMember gives the run to the member that has it under the number, if it still waits.
 func (s *Store) onMember(p domain.Placement) []rq.Stmt {
 	now := s.now()
-	const has = "EXISTS (SELECT 1 FROM gleipnir_placements WHERE tenant_id = ? AND round = ? AND position = ? AND run_id = ? AND member_id = ?)"
-	number := []any{s.Tenant, p.Number.Round, p.Number.Position, p.Run, p.Member}
-	return []rq.Stmt{
-		{SQL: "UPDATE gleipnir_runs SET state = ?, place = ?, follower = ?, updated_at = ?, taken_at = COALESCE(taken_at, ?), taken_by = COALESCE(taken_by, '')" +
-			" WHERE tenant_id = ? AND id = ? AND state = ? AND " + has,
-			Args: append([]any{string(domain.Preparing), p.Member, p.Member, now, now, s.Tenant, p.Run, string(domain.Queued)}, number...)},
-		{SQL: "INSERT INTO gleipnir_events (run_id, position, happened_at, type, state)" +
-			" SELECT ?, 2, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ? AND follower = ?) AND " + has +
-			" ON CONFLICT DO NOTHING",
-			Args: append([]any{p.Run, now, domain.EventState, string(domain.Preparing), s.Tenant, p.Run, string(domain.Preparing), p.Member}, number...)},
-	}
+	return []rq.Stmt{{SQL: "UPDATE gleipnir_runs SET state = ?, marks = json_insert(marks, '$[#]', json(?)), place = ?, updated_at = ?," +
+		" taken_at = COALESCE(taken_at, ?), taken_by = COALESCE(taken_by, '') WHERE tenant_id = ? AND id = ? AND state = ? AND " + under,
+		Args: append([]any{string(domain.Preparing), mark{Position: 2, At: now, State: string(domain.Preparing)}.text(), p.Member, now, now,
+			s.Tenant, p.Run, string(domain.Queued)}, s.number(p)...)}}
 }
 
 func same(a, b domain.Placement) bool {
@@ -400,7 +393,7 @@ func (s *Store) Needs(ctx context.Context, p domain.Placement) (domain.Run, erro
 		" AND (r.bound = '[]' OR EXISTS (SELECT 1 FROM json_each(r.bound) WHERE value = p.member_id))"
 	held := []any{s.Tenant, p.Number.Round, p.Number.Position, p.Run, p.Member, string(domain.Placed)}
 	done, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_placements SET needs_at = ? WHERE tenant_id = ? AND round = ? AND position = ? AND EXISTS (SELECT 1" +
-		open + " AND p.started_at IS NULL AND r.state = ? AND r.follower = p.member_id AND r.stop_asked_at IS NULL)",
+		open + " AND p.started_at IS NULL AND r.state = ? AND r.stop_asked_at IS NULL)",
 		Args: append(append([]any{s.now(), s.Tenant, p.Number.Round, p.Number.Position}, held...), string(domain.Preparing))})
 	if err != nil {
 		return domain.Run{}, err
@@ -581,16 +574,15 @@ func (s *Store) unknown(ctx context.Context, runs map[string]bool) ([]string, er
 	return out, nil
 }
 
-// endUnknown ends a run of a cluster of which nobody knows whether it ran, while the condition still holds.
+// endUnknown ends a run of a cluster of which nobody knows whether it ran, while the condition still holds. How much output a run
+// has that was running is not known here: its last event has the position 0, which stands behind all others.
 func (s *Store) endUnknown(id, still string, stands []any) []rq.Stmt {
-	now, over := s.now(), string(domain.Interrupted)
+	now, over, cause := s.now(), string(domain.Interrupted), domain.RestoredCause
 	return []rq.Stmt{
-		{SQL: "INSERT INTO gleipnir_events (run_id, position, happened_at, type, state, cause)" +
-			" SELECT ?, (SELECT MAX(position) + 1 FROM gleipnir_events WHERE run_id = ?), ?, ?, ?, ?" +
-			" WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state IN " + live + ") AND " + still + " ON CONFLICT DO NOTHING",
-			Args: append([]any{id, id, now, domain.EventState, over, domain.RestoredCause, s.Tenant, id}, stands...)},
-		{SQL: "UPDATE gleipnir_runs SET state = ?, cause = ?, updated_at = ?, ended_at = ? WHERE tenant_id = ? AND id = ? AND state IN " + live + " AND " + still,
-			Args: append([]any{over, domain.RestoredCause, now, now, s.Tenant, id}, stands...)},
+		{SQL: "UPDATE gleipnir_runs SET marks = json_insert(marks, '$[#]', json_set(json(?), '$.position'," +
+			" CASE state WHEN ? THEN 0 ELSE COALESCE(json_extract(marks, '$[#-1].position'), 0) + 1 END))," +
+			" state = ?, cause = ?, updated_at = ?, ended_at = ? WHERE tenant_id = ? AND id = ? AND state IN " + live + " AND " + still,
+			Args: append([]any{mark{At: now, State: over, Cause: &cause}.text(), string(domain.Running), over, cause, now, now, s.Tenant, id}, stands...)},
 		{SQL: "UPDATE gleipnir_placements SET state = ?, ended_at = ? WHERE tenant_id = ? AND run_id = ? AND state = ? AND " + still,
 			Args: append([]any{string(domain.PlacementLost), now, s.Tenant, id, string(domain.Placed)}, stands...)},
 	}

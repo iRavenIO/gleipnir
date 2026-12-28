@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,11 +19,13 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/rqtest"
 	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/gleipnir/internal/storetest"
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/rq"
 )
 
-// stand is a place whose command is a word: `exit N`, `say N`, `mix N`, `hold`, `sleep` or `none`. The result of a run is
+// stand is a place whose command is a word: `exit N`, `say N`, `mix N` with or without `hold`, `hold`, `sleep` or `none`. The result of a run is
 // the archive that went in as the patch, and each output with its name as the content.
 type stand struct {
 	mu     sync.Mutex
@@ -72,6 +73,10 @@ func (s *stand) Start(ctx context.Context, j place.Job) (place.Work, error) {
 	case "mix":
 		for i := range n {
 			j.Output([]string{place.Out, place.Err}[i%2], []byte("a"))
+		}
+		if len(j.Command) > 2 {
+			go func() { <-s.free; w.once.Do(func() { close(w.done) }) }()
+			break
 		}
 		w.once.Do(func() { close(w.done) })
 	case "hold":
@@ -135,16 +140,16 @@ func open(t *testing.T) *bench {
 	return b
 }
 
-func (b *bench) follower(id string) *Follower {
-	return &Follower{ID: id, Store: b.store, Place: b.place, Files: b.files, Row: store.Place{Kind: "test", Name: "test", DefaultLevel: "normal"}, AtOnce: 4,
+func (b *bench) member(id string) *Member {
+	return &Member{Copy: id, Store: b.store, Place: b.place, Files: b.files, Row: store.Place{Kind: "test", Name: "test", DefaultLevel: "normal"}, AtOnce: 4,
 		Every: 5 * time.Millisecond, Lost: time.Minute, Patience: time.Minute, InputsIn: time.Hour, OutputIn: time.Hour, ResultIn: time.Hour}
 }
 
-// run lets followers work until the test or stop ends them.
-func (b *bench) run(f *Follower) (stop func()) {
+// run lets a copy work until the test or stop ends them.
+func (b *bench) run(m *Member) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); f.Run(ctx) }()
+	go func() { defer close(done); m.Run(ctx) }()
 	stop = func() { cancel(); <-done }
 	b.t.Cleanup(stop)
 	return stop
@@ -192,11 +197,21 @@ func (b *bench) ended(id string) (domain.State, string) {
 
 func running(s domain.State) bool { return s == domain.Running }
 
+// events are those that the owner of a run gets.
+func (b *bench) events(id string, after int64) []domain.Event {
+	b.t.Helper()
+	r, err := b.store.Run(b.t.Context(), "usr_a", id)
+	require.NoError(b.t, err)
+	l, err := b.store.Log(b.t.Context(), id)
+	require.NoError(b.t, err)
+	events, err := files.Events(b.t.Context(), b.files, *r, l, after, 200, 1<<30)
+	require.NoError(b.t, err)
+	return events
+}
+
 func (b *bench) states(id string) (out []domain.State) {
 	b.t.Helper()
-	events, err := b.store.Events(b.t.Context(), id, 0, 200)
-	require.NoError(b.t, err)
-	for i, e := range events {
+	for i, e := range b.events(id, 0) {
 		require.EqualValues(b.t, i+1, e.Position)
 		if e.Type == domain.EventState {
 			out = append(out, e.State)
@@ -207,7 +222,7 @@ func (b *bench) states(id string) (out []domain.State) {
 
 func TestFollow_EndsAndCauses(t *testing.T) {
 	b := open(t)
-	b.run(b.follower("cpy_a"))
+	b.run(b.member("cpy_a"))
 	for _, c := range []struct {
 		command []string
 		seconds int64
@@ -244,8 +259,8 @@ func TestFollow_TwoCopies_StartEachRunOnce(t *testing.T) {
 	for range 20 {
 		all = append(all, b.queue(60, "exit", "0"))
 	}
-	b.run(b.follower("cpy_a"))
-	b.run(b.follower("cpy_b"))
+	b.run(b.member("cpy_a"))
+	b.run(b.member("cpy_b"))
 	for _, id := range all {
 		end, _ := b.ended(id)
 		require.Equal(t, domain.Completed, end)
@@ -258,7 +273,7 @@ func TestFollow_TwoCopies_StartEachRunOnce(t *testing.T) {
 
 func TestFollow_StopAndShutdown(t *testing.T) {
 	b := open(t)
-	stop := b.run(b.follower("cpy_a"))
+	stop := b.run(b.member("cpy_a"))
 	one, two := b.queue(60, "sleep"), b.queue(60, "sleep")
 	r := b.until(one, running)
 	b.until(two, running)
@@ -275,49 +290,242 @@ func TestFollow_StopAndShutdown(t *testing.T) {
 	require.Equal(t, 2, b.place.killed)
 }
 
-// The follower of the runs is not there any more, and each run stood somewhere else when it went.
-func TestFollow_RunsOfALostFollower_GetAnEnd(t *testing.T) {
+// The copy that had the runs is not there any more, and each run stood somewhere else when it went. It might still live, so nobody
+// starts one of them again or says how it ended.
+func TestFollow_RunsOfALostCopy_AreCutOff(t *testing.T) {
 	b := open(t)
-	way := []domain.State{domain.Queued, domain.Preparing, domain.Starting, domain.Running, domain.Ending}
+	b.server.Twice(true)
+	way := []domain.State{domain.Preparing, domain.Starting, domain.Running, domain.Ending}
 	var left []string
-	for reached := 1; reached < len(way); reached++ {
+	for reached := range way {
 		id := b.queue(60, "exit", "0")
-		for i := 1; i <= reached; i++ {
-			m := store.Move{Run: id, From: way[i-1], To: way[i], Follower: "cpy_gone", Next: "cpy_gone", Position: int64(i) + 1}
-			if i == 1 {
-				m.Follower = ""
-			}
-			require.NoError(t, b.store.Move(t.Context(), m))
-		}
+		storetest.GoOn(t, b.store, "test", id, way[:reached+1]...)
 		left = append(left, id)
 	}
-	b.run(b.follower("cpy_a"))
-	for _, id := range left {
-		end, cause := b.ended(id)
-		require.Equal(t, domain.Interrupted, end)
-		require.Contains(t, cause, "was lost")
-		states := b.states(id)
-		require.Equal(t, domain.Interrupted, states[len(states)-1])
-		require.Len(t, slices.DeleteFunc(states, func(s domain.State) bool { return !s.Ended() }), 1)
+	require.NoError(t, b.store.Silent(t.Context(), storetest.Copy))
+	stop := b.run(b.member("cpy_a"))
+	end, _ := b.ended(b.queue(60, "exit", "0"))
+	require.Equal(t, domain.Completed, end)
+	stop()
+	for i, id := range left {
 		require.Zero(t, b.place.starts[id])
+		require.Len(t, b.states(id), i+2)
 	}
+	at, err := b.store.Place(t.Context(), "")
+	require.NoError(t, err)
+	found, err := b.store.PlacementsOf(t.Context(), at.ID, domain.PlaceNumber{}, 10)
+	require.NoError(t, err)
+	require.Len(t, found, len(left)+1)
+	for _, p := range found[1:] {
+		last := *p.CutOffAt
+		require.Equal(t, domain.CutOff, p.Shown(last+domain.SilentAfter.Milliseconds(), last))
+	}
+	require.Nil(t, found[0].CutOffAt)
+}
+
+// Two members report for one run. Only the one that has it under its number is heard.
+func TestFollow_AnotherNumber_IsRefused(t *testing.T) {
+	b := open(t)
+	id, other := b.queue(60, "sleep"), b.queue(60, "sleep")
+	storetest.Place(t, b.store, "test", other)
+	storetest.GoOn(t, b.store, "test", id, domain.Preparing, domain.Starting, domain.Running)
+	right := storetest.On(t, b.store, "test", id)
+	low := right
+	low.Number.Position--
+	low.Member = "mem_other"
+	r, err := b.store.Run(t.Context(), "usr_a", id)
+	require.NoError(t, err)
+	say := func(on domain.Placement, text string) error {
+		s := saying{t: &trip{m: b.member("cpy_a"), run: *r, on: on, position: 4}, waiting: []domain.Event{{Type: domain.EventOutput, Stream: "stdout", Data: []byte(text)}}}
+		return s.next(t.Context())
+	}
+	require.ErrorIs(t, say(low, "wrong"), store.ErrNotPlaced)
+	require.Empty(t, b.files.Keys())
+	require.NoError(t, say(right, "right"))
+	end := func(on domain.Placement, from, to domain.State, position int64) error {
+		return b.store.Move(t.Context(), store.Move{Run: id, From: from, To: to, On: on, Position: position})
+	}
+	require.ErrorIs(t, end(low, domain.Running, domain.Ending, 6), store.ErrMoved)
+	require.NoError(t, end(right, domain.Running, domain.Ending, 6))
+	require.ErrorIs(t, b.store.KeepResult(t.Context(), low, []domain.ResultPart{{Name: "patch"}}), store.ErrMoved)
+	parts, err := b.store.Result(t.Context(), id)
+	require.NoError(t, err)
+	require.Empty(t, parts)
+	require.NoError(t, b.store.KeepResult(t.Context(), right, []domain.ResultPart{{Name: "patch"}}))
+	require.ErrorIs(t, end(low, domain.Ending, domain.Failed, 7), store.ErrMoved)
+	require.NoError(t, end(right, domain.Ending, domain.Completed, 7))
+	// What the other wrote although it was refused is not read.
+	require.NoError(t, files.PutPiece(t.Context(), b.files, files.Pieces(files.Of(id), low.Number), []domain.Event{{Position: 5, Type: "output", Data: []byte("wrong")}}))
+	events := b.events(id, 4)
+	require.Len(t, events, 3)
+	require.Equal(t, "right", string(events[0].Data))
+}
+
+func TestFollow_OutputMakesNoWrites(t *testing.T) {
+	b := open(t)
+	m := b.member("cpy_a")
+	m.Lost = 24 * time.Hour
+	b.run(m)
+	id := b.queue(3600, "mix", "100000", "hold")
+	b.until(id, running)
+	before := b.server.Writes.Load()
+	for len(b.events(id, 100_003)) == 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.Equal(t, before, b.server.Writes.Load())
+	require.Less(t, len(b.files.Keys()), 100)
+	close(b.place.free)
+	end, _ := b.ended(id)
+	require.Equal(t, domain.Completed, end)
+	require.LessOrEqual(t, b.server.Writes.Load()-before, int64(3), "the change to ending, the result and the end")
+	events := b.events(id, 100_002)
+	require.Len(t, events, 4)
+	require.EqualValues(t, 100_003, events[0].Position)
+	require.EqualValues(t, 100_006, events[3].Position)
+}
+
+// A write that places a run arrives after its copy gave up on it. The copy ends the run and does not start it.
+func TestFollow_PlacedTooLate_GetsAnEnd(t *testing.T) {
+	b := open(t)
+	m := b.member("cpy_a")
+	m.log, m.mine = map[string]*trip{}, map[string]*trip{}
+	require.NoError(t, m.speak(t.Context()))
+	at, err := b.store.Place(t.Context(), "")
+	require.NoError(t, err)
+	var made []string
+	for i, way := range [][]domain.State{{}, {domain.Starting, domain.Running}} {
+		id := b.queue(60, "exit", "0")
+		p := domain.Placement{Number: domain.PlaceNumber{Position: int64(i) + 7}, Run: id, Member: at.ID}
+		require.NoError(t, b.store.PlaceInside(t.Context(), "cpy_a", p))
+		from := domain.Preparing
+		for j, to := range way {
+			require.NoError(t, b.store.Move(t.Context(), store.Move{Run: id, From: from, To: to, On: p, Position: int64(j) + 3}))
+			from = to
+		}
+		if len(way) > 0 {
+			require.NoError(t, files.PutPiece(t.Context(), b.files, files.Pieces(files.Of(id), p.Number), []domain.Event{{Position: 5, Type: "output", Data: []byte("a")}}))
+		}
+		made = append(made, id)
+	}
+	require.NoError(t, m.look(t.Context()))
+	m.work.Wait()
+	for i, id := range made {
+		end, _ := b.ended(id)
+		require.Equal(t, domain.Interrupted, end)
+		require.Zero(t, b.place.starts[id])
+		require.Len(t, b.states(id), []int{3, 6}[i])
+	}
+	require.Empty(t, m.log)
+}
+
+// Another copy speaks for the member since this one called last. Its runs live on, also when it began to speak after this one read
+// what is open.
+func TestFollow_RunsOfTheCopyThatSpeaks_LiveOn(t *testing.T) {
+	b := open(t)
+	m := b.member("cpy_a")
+	m.log, m.mine = map[string]*trip{}, map[string]*trip{}
+	require.NoError(t, m.speak(t.Context()))
+	require.NoError(t, b.store.Silent(t.Context(), "cpy_a"))
+	id := b.queue(60, "sleep")
+	storetest.GoOn(t, b.store, "test", id, domain.Preparing, domain.Starting, domain.Running)
+	require.NoError(t, m.look(t.Context()))
+	m.work.Wait()
+	require.Len(t, b.states(id), 4)
+	for who, n := range map[string]int{"cpy_a": 0, storetest.Copy: 1} {
+		open, err := b.store.Inside(t.Context(), m.id, who)
+		require.NoError(t, err)
+		require.Len(t, open, n)
+	}
+	m.drive(t.Context(), domain.Run{ID: id, Owner: "usr_a"}, &trip{on: storetest.On(t, b.store, "test", id), found: true}, m.close)
+	m.work.Wait()
+	require.Len(t, b.states(id), 4)
+}
+
+// A read that breaks off is tried again. Only an object that is too short in the store becomes a gap.
+func TestMoveOld_ShortReads(t *testing.T) {
+	b := open(t)
+	m := b.member("cpy_a")
+	id := b.queue(60, "exit", "0")
+	require.NoError(t, b.files.Put(t.Context(), files.Output(files.Of(id), 2), strings.NewReader("whole"), 5))
+	require.NoError(t, b.files.Put(t.Context(), files.Output(files.Of(id), 3), strings.NewReader("sho"), 3))
+	_, err := b.store.DB.Exec(t.Context(),
+		rq.Stmt{SQL: "UPDATE gleipnir_runs SET state = 'completed', marks = ? WHERE id = ?", Args: []any{`[{"position":1,"at":1,"state":"running"},{"position":4,"at":1,"state":"completed"}]`, id}},
+		rq.Stmt{SQL: "INSERT INTO gleipnir_unmoved (run_id, position, happened_at, type, stream, bytes, in_store) VALUES (?, 2, 1, 'output', 'stdout', 5, 1), (?, 3, 1, 'output', 'stdout', 5, 1)", Args: []any{id, id}})
+	require.NoError(t, err)
+	b.files.Cut(1)
+	_, err = m.moveOnce(t.Context())
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.Len(t, b.files.Keys(), 2)
+	more, err := m.moveOnce(t.Context())
+	require.NoError(t, err)
+	require.True(t, more)
+	events := b.events(id, 1)
+	require.Equal(t, "whole", string(events[0].Data))
+	require.Equal(t, domain.Event{Position: 3, At: 1, Type: domain.EventGap, Bytes: 5}, events[1])
+}
+
+// The files of a run are removed after 30 days, whatever moves its old output at that time.
+func TestMoveOld_OfAnOldRun(t *testing.T) {
+	b := open(t)
+	m := b.member("cpy_a")
+	id := b.queue(60, "exit", "0")
+	require.NoError(t, b.files.Put(t.Context(), files.Output(files.Of(id), 2), strings.NewReader("block"), 5))
+	_, err := b.store.DB.Exec(t.Context(),
+		rq.Stmt{SQL: "UPDATE gleipnir_runs SET state = 'completed', ended_at = 1, marks = ? WHERE id = ?", Args: []any{`[{"position":1,"at":1,"state":"running"},{"position":3,"at":1,"state":"completed"}]`, id}},
+		rq.Stmt{SQL: "INSERT INTO gleipnir_unmoved (run_id, position, happened_at, type, stream, bytes, in_store) VALUES (?, 2, 1, 'output', 'stdout', 5, 1)", Args: []any{id}})
+	require.NoError(t, err)
+	old, err := b.store.WithOldFiles(t.Context(), 10)
+	require.NoError(t, err)
+	require.Empty(t, old, "it waits until its output is moved")
+	m.moveOld(t.Context())
+	require.Equal(t, domain.Event{Position: 2, At: 1, Type: domain.EventGap, Bytes: 5}, b.events(id, 1)[0])
+	require.NoError(t, m.cleanOnce(t.Context()))
+	require.Len(t, b.files.Keys(), 1)
+	require.Equal(t, domain.Event{Position: 2, At: 1, Type: domain.EventGap, Bytes: 5}, b.events(id, 1)[0])
+}
+
+// Output that an older release kept in rows and in objects of its own is read as before.
+func TestMoveOld(t *testing.T) {
+	b := open(t)
+	id := b.queue(60, "exit", "0")
+	require.NoError(t, b.files.Put(t.Context(), files.Output(files.Of(id), 6), strings.NewReader("block"), 5))
+	_, err := b.store.DB.Exec(t.Context(),
+		rq.Stmt{SQL: "UPDATE gleipnir_runs SET state = 'completed', marks = ? WHERE id = ?", Args: []any{`[{"position":1,"at":1,"state":"queued","cause":null},` +
+			`{"position":4,"at":1,"state":"running","cause":null},{"position":9,"at":1,"state":"completed","cause":"So."}]`, id}},
+		rq.Stmt{SQL: "INSERT INTO gleipnir_unmoved (run_id, position, happened_at, type, stream, data, bytes, in_store) VALUES (?, 5, 1, 'output', 'stdout', ?, NULL, NULL)," +
+			" (?, 6, 1, 'output', 'stderr', NULL, 5, 1), (?, 7, 1, 'output', 'stderr', NULL, 6, 1), (?, 8, 1, 'gap', NULL, NULL, 3, NULL)", Args: []any{id, []byte("row"), id, id, id}})
+	require.NoError(t, err)
+	l, err := b.store.Log(t.Context(), id)
+	require.NoError(t, err)
+	require.True(t, l.Unmoved)
+	b.member("cpy_a").moveOld(t.Context())
+	l, err = b.store.Log(t.Context(), id)
+	require.NoError(t, err)
+	require.False(t, l.Unmoved)
+	require.Equal(t, []domain.Event{
+		{Position: 5, At: 1, Type: domain.EventOutput, Stream: "stdout", Data: []byte("row")},
+		{Position: 6, At: 1, Type: domain.EventOutput, Stream: "stderr", Data: []byte("block"), Block: true},
+		{Position: 7, At: 1, Type: domain.EventGap, Bytes: 6},
+		{Position: 8, At: 1, Type: domain.EventGap, Bytes: 3},
+	}, b.events(id, 4)[:4])
 }
 
 // What was read of a run may be older than its way.
 func TestDrive_ARunOnItsWay_IsNotSentAgain(t *testing.T) {
 	b := open(t)
-	f := b.follower("cpy_a")
-	f.mine = map[string]*trip{}
+	f := b.member("cpy_a")
+	f.log, f.mine = map[string]*trip{}, map[string]*trip{}
+	require.NoError(t, f.speak(t.Context()))
 	id := b.queue(60, "exit", "0")
 	r, err := b.store.Run(t.Context(), "usr_a", id)
 	require.NoError(t, err)
 	for range 3 {
-		f.drive(t.Context(), *r, f.follow)
+		f.drive(t.Context(), *r, nil, f.follow)
 	}
 	f.work.Wait()
 	require.Equal(t, 1, b.place.starts[id])
-	f.drive(t.Context(), *r, f.follow)
-	f.drive(t.Context(), *r, f.close)
+	f.drive(t.Context(), *r, nil, f.follow)
+	f.drive(t.Context(), *r, nil, f.close)
 	f.work.Wait()
 	require.Equal(t, 1, b.place.starts[id])
 	require.Len(t, b.states(id), 6)
@@ -325,36 +533,29 @@ func TestDrive_ARunOnItsWay_IsNotSentAgain(t *testing.T) {
 
 func TestFollow_OutputOverTheBound_LeavesAGap(t *testing.T) {
 	b := open(t)
-	b.run(b.follower("cpy_a"))
+	b.run(b.member("cpy_a"))
 	id := b.queue(60, "say", strconv.Itoa(keep+5))
 	end, _ := b.ended(id)
 	require.Equal(t, domain.Completed, end)
-	events, err := b.store.Events(t.Context(), id, 0, 200)
-	require.NoError(t, err)
 	var said, blocks, gap int64
-	for _, e := range events {
+	for _, e := range b.events(id, 0) {
 		switch {
-		case e.InStore:
-			require.Empty(t, e.Data)
-			r, err := b.files.Get(t.Context(), files.Output(files.Of(id), e.Position))
-			require.NoError(t, err)
-			data, err := io.ReadAll(r)
-			require.NoError(t, err)
-			require.Len(t, data, int(e.Bytes))
-			blocks += e.Bytes
+		case e.Block:
+			blocks += int64(len(e.Data))
 		case e.Type == domain.EventGap:
 			gap += e.Bytes
+		default:
+			said += int64(len(e.Data))
 		}
-		said += int64(len(e.Data))
 	}
-	require.EqualValues(t, inStore, said)
-	require.EqualValues(t, keep-inStore, blocks)
+	require.EqualValues(t, first, said)
+	require.EqualValues(t, keep-first, blocks)
 	require.EqualValues(t, 5, gap)
 }
 
 func TestFollow_StoreAwayForAWhile(t *testing.T) {
 	b := open(t)
-	b.run(b.follower("cpy_a"))
+	b.run(b.member("cpy_a"))
 	id := b.queue(3600, "hold")
 	b.until(id, running)
 	b.server.Down(true)
@@ -368,14 +569,14 @@ func TestFollow_StoreAwayForAWhile(t *testing.T) {
 	require.Len(t, b.states(id), 6)
 }
 
-// Nothing asks the store again after the one sign, as when it hangs.
-func TestSign_WithoutAnother_TheRunsEnd(t *testing.T) {
+// Nothing asks the database again after the one call, as when it hangs.
+func TestSpeak_WithoutAnother_TheRunsEnd(t *testing.T) {
 	b := open(t)
-	f := b.follower("cpy_a")
+	f := b.member("cpy_a")
 	f.Lost = 300 * time.Millisecond
 	ctx, cancel := context.WithCancelCause(t.Context())
 	f.mine = map[string]*trip{"run_a": {cancel: cancel, leave: func() {}}}
-	require.NoError(t, f.sign(t.Context()))
+	require.NoError(t, f.speak(t.Context()))
 	<-ctx.Done()
 	require.ErrorIs(t, context.Cause(ctx), errGone)
 }
@@ -389,13 +590,13 @@ func TestOutput_ManySmallPieces_AreKeptInBlocks(t *testing.T) {
 	waiting := o.take(false)
 	require.Len(t, waiting, pieces+2)
 	require.Equal(t, strings.Repeat("ab", 500), string(waiting[pieces].Data))
-	require.True(t, waiting[pieces+1].InStore)
-	require.Empty(t, o.gap())
+	require.True(t, waiting[pieces+1].Block)
+	require.Zero(t, o.left())
 	writes := 0
 	for ; len(waiting) > 0; writes++ {
-		waiting = waiting[len(oneWrite(waiting)):]
+		waiting = waiting[len(oneObject(waiting)):]
 	}
-	require.Equal(t, pieces/writeEvents+1, writes)
+	require.Equal(t, pieces/objectEvents+1, writes)
 
 	// A block waits until it is full or old, or until the end.
 	o.write(place.Out, []byte("a"))
@@ -408,23 +609,18 @@ func TestOutput_ManySmallPieces_AreKeptInBlocks(t *testing.T) {
 	require.Len(t, o.take(false), 2)
 
 	o = &output{now: func() int64 { return 1 }}
-	o.write(place.Out, make([]byte, inStore))
-	first := oneWrite(o.take(false))
-	require.Len(t, first, writeBytes/piece)
+	o.write(place.Out, make([]byte, first+block))
+	require.Len(t, oneObject(o.take(false)), first/piece)
 }
 
 func TestFollow_AlternatingStreams_KeepTheirOrder(t *testing.T) {
 	b := open(t)
-	b.run(b.follower("cpy_a"))
+	b.run(b.member("cpy_a"))
 	id := b.queue(3600, "mix", "1200")
 	end, _ := b.ended(id)
 	require.Equal(t, domain.Completed, end)
-	last, err := b.store.LastPosition(t.Context(), id)
-	require.NoError(t, err)
-	require.EqualValues(t, 1206, last)
-	events, err := b.store.Events(t.Context(), id, 4, 1200)
-	require.NoError(t, err)
-	for i, e := range events {
+	require.Len(t, b.events(id, 1204), 2)
+	for i, e := range b.events(id, 4) {
 		require.Equal(t, []string{place.Out, place.Err}[i%2], e.Stream)
 	}
 }

@@ -467,6 +467,40 @@ func TestMemberRuns_ASilentMember(t *testing.T) {
 	c.refused("not_found", 404, c.admin(), "GET", membersPath+"/"+ids.New("mem")+"/runs", "", "")
 }
 
+// A copy of `gleipnir follow` was killed, and another speaks for the member since. What the first one had stays cut off.
+func TestMemberRuns_OfACopyThatIsGone(t *testing.T) {
+	b := open(t)
+	b.place()
+	me := b.admin()
+	var made []string
+	for range 2 {
+		id := b.create(me, hi)
+		b.goOn(id, domain.Preparing)
+		made = append(made, id)
+	}
+	at, err := b.store.Place(t.Context(), "")
+	require.NoError(t, err)
+	page := func(query string) (map[string]any, any) {
+		t.Helper()
+		status, out := b.call(b.admin(), "GET", membersPath+"/"+at.ID+"/runs?limit=1"+query, "", "")
+		require.Equal(t, 200, status, out)
+		return out["runs"].([]any)[0].(map[string]any), out["next_cursor"]
+	}
+	first, next := page("")
+	require.Equal(t, made[1], first["run"])
+	require.Equal(t, "placed", first["state"])
+	last, next := page("&cursor=" + next.(string))
+	require.Equal(t, made[0], last["run"])
+	require.Nil(t, next)
+	b.clock.Add(2 * time.Minute)
+	member, _, err := b.store.Speak(t.Context(), "test", "cpy_b", time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, at.ID, member)
+	first, _ = page("")
+	require.Equal(t, "cut_off", first["state"])
+	require.NotNil(t, first["surely_ended_at"])
+}
+
 // A backup of three days ago, and an administrator signs a new round before the leader calls. The age of the backup counts all
 // the same, also when it holds no word of a leader.
 func TestRestored_ANewRoundHidesNoAge(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/gleipnir/internal/storetest"
 	"github.com/iRavenIO/odin/pkg/ids"
 )
 
@@ -31,24 +32,10 @@ func (b *bench) create(token, body string) string {
 	return out["id"].(string)
 }
 
-// goOn moves a run on, as its follower does.
+// goOn moves a run on, as the member that has it does.
 func (b *bench) goOn(id string, states ...domain.State) {
 	b.t.Helper()
-	events, err := b.store.Events(b.t.Context(), id, 0, 200)
-	require.NoError(b.t, err)
-	from, position, follower := events[len(events)-1].State, int64(len(events)), "cpy_a"
-	if from == domain.Queued {
-		follower = ""
-	}
-	for _, to := range states {
-		position++
-		cause := ""
-		if to.Ended() {
-			cause = "An end."
-		}
-		require.NoError(b.t, b.store.Move(b.t.Context(), store.Move{Run: id, From: from, To: to, Follower: follower, Next: "cpy_a", Cause: cause, Position: position}))
-		from, follower = to, "cpy_a"
-	}
+	storetest.GoOn(b.t, b.store, "test", id, states...)
 }
 
 func TestInputs_InPartsAndAgain(t *testing.T) {
@@ -177,16 +164,16 @@ func TestResult_LongAfterTheEnd(t *testing.T) {
 	big := strings.Repeat("x", 5<<20)
 	var events []domain.Event
 	for i, text := range []string{"hi", big, big, "end"} {
-		e := domain.Event{Position: int64(5 + i), Type: domain.EventOutput, Stream: "stdout", Data: []byte(text), InStore: text == big}
-		if e.InStore {
-			require.NoError(t, b.files.Put(t.Context(), files.Output(files.Of(id), e.Position), strings.NewReader(text), int64(len(text))))
-		}
+		e := domain.Event{Position: int64(5 + i), Type: domain.EventOutput, Stream: "stdout", Data: []byte(text), Block: text == big}
 		events = append(events, e)
 	}
-	require.NoError(t, b.store.Append(t.Context(), id, "cpy_a", events))
+	on := storetest.On(t, b.store, "test", id)
+	for _, part := range [][]domain.Event{events[:2], events[2:]} {
+		require.NoError(t, files.PutPiece(t.Context(), b.files, files.Pieces(files.Of(id), on.Number), part))
+	}
 	b.goOnFrom(id, domain.Running, 9, domain.Ending)
 	sum := strings.Repeat("a", 96)
-	require.NoError(t, b.store.KeepResult(t.Context(), id, "cpy_a", []domain.ResultPart{
+	require.NoError(t, b.store.KeepResult(t.Context(), on, []domain.ResultPart{
 		{Number: 0, Name: "patch", Bytes: 0, SHA384: sum}, {Number: 1, Name: "logs/a b", Bytes: 3, SHA384: sum}, {Number: 2, Name: "report", Bytes: 1, SHA384: sum}}))
 	require.NoError(t, b.files.Put(t.Context(), files.Result(files.Of(id), 1), strings.NewReader("log"), 3))
 	b.goOnFrom(id, domain.Ending, 10, domain.Completed)
@@ -246,10 +233,10 @@ func (b *bench) goOnFrom(id string, from domain.State, position int64, to domain
 	if to.Ended() {
 		cause = "An end."
 	}
-	require.NoError(b.t, b.store.Move(b.t.Context(), store.Move{Run: id, From: from, To: to, Follower: "cpy_a", Next: "cpy_a", Cause: cause, Position: position}))
+	require.NoError(b.t, b.store.Move(b.t.Context(), store.Move{Run: id, From: from, To: to, On: storetest.On(b.t, b.store, "test", id), Cause: cause, Position: position}))
 }
 
-// A run whose runner was lost has an end and no result.
+// A run whose member lost it has an end and no result.
 func TestResult_NothingKept(t *testing.T) {
 	b := open(t)
 	b.place()

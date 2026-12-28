@@ -1,12 +1,10 @@
 package api
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 
@@ -169,22 +167,8 @@ func (h *Handlers) stop(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, http.StatusOK, show(*found))
 }
 
-// pageBytes is about how much output from the object store one page of events holds.
+// pageBytes is about how much output one page of events holds.
 const pageBytes = 8 << 20
-
-// output reads the bytes of an event from the object store.
-func (h *Handlers) output(ctx context.Context, run domain.Run, e domain.Event) ([]byte, error) {
-	r, err := h.Files.Get(ctx, files.Output(files.OfRun(run), e.Position))
-	if err != nil {
-		return nil, away(err)
-	}
-	defer func() { _ = r.Close() }()
-	b := make([]byte, e.Bytes)
-	if _, err := io.ReadFull(r, b); err != nil {
-		return nil, away(err)
-	}
-	return b, nil
-}
 
 func (h *Handlers) events(w http.ResponseWriter, r *http.Request) error {
 	found, err := h.own(r, MayRead)
@@ -201,22 +185,19 @@ func (h *Handlers) events(w http.ResponseWriter, r *http.Request) error {
 			return httpx.Invalid("after")
 		}
 	}
-	list, err := h.Store.Events(r.Context(), found.ID, after, page.Limit)
+	l, err := h.Store.Log(r.Context(), found.ID)
 	if err != nil {
 		return err
 	}
+	if l.Unmoved {
+		return errs.New("store_unavailable", map[string]any{"store": "object"})
+	}
+	list, err := files.Events(r.Context(), h.Files, *found, l, after, page.Limit, pageBytes)
+	if err != nil {
+		return away(err)
+	}
 	out := []event{}
-	size := int64(0)
-	for i, e := range list {
-		if size += e.Bytes; i > 0 && size > pageBytes {
-			break
-		}
-		if e.InStore {
-			if e.Data, err = h.output(r.Context(), *found, e); err != nil {
-				return err
-			}
-			e.Bytes = 0
-		}
+	for _, e := range list {
 		out = append(out, event{Position: e.Position, At: moment(e.At), Type: e.Type, State: e.State, Cause: e.Cause, Stream: e.Stream, Data: e.Data, Bytes: e.Bytes})
 	}
 	w.Header().Set("Cache-Control", "private, no-store")

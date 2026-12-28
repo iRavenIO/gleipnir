@@ -14,9 +14,11 @@ import (
 
 	"github.com/iRavenIO/gleipnir/internal/apitest"
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/filestest"
 	"github.com/iRavenIO/gleipnir/internal/rqtest"
 	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/gleipnir/internal/storetest"
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
@@ -159,15 +161,10 @@ func TestRead_ListAndEvents(t *testing.T) {
 	status, one := b.call(me, "GET", runs+"/"+id, "", "")
 	require.Equal(t, 200, status)
 	require.Equal(t, made[0], one)
-	for i, to := range []domain.State{domain.Preparing, domain.Starting, domain.Running} {
-		m := store.Move{Run: id, From: []domain.State{domain.Queued, domain.Preparing, domain.Starting}[i], To: to, Follower: "cpy_a", Next: "cpy_a", Position: int64(i) + 2}
-		if i == 0 {
-			m.Follower = ""
-		}
-		require.NoError(t, b.store.Move(t.Context(), m))
-	}
-	require.NoError(t, b.store.Append(t.Context(), id, "cpy_a", []domain.Event{{Position: 5, Type: "output", Stream: "stdout", Data: []byte("hi\n")},
-		{Position: 6, Type: "gap", Bytes: 9}}))
+	b.goOn(id, domain.Preparing, domain.Starting, domain.Running)
+	on := storetest.On(t, b.store, "test", id)
+	require.NoError(t, files.PutPiece(t.Context(), b.files, files.Pieces(files.Of(id), on.Number),
+		[]domain.Event{{Position: 5, Type: "output", Stream: "stdout", Data: []byte("hi\n")}, {Position: 6, Type: "gap", Bytes: 9}}))
 	_, all := b.call(me, "GET", runs+"/"+id+"/events", "", "")
 	require.Len(t, all["events"], 6)
 	_, rest := b.call(me, "GET", runs+"/"+id+"/events?after=4&limit=1", "", "")

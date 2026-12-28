@@ -32,7 +32,7 @@ func TestReport_GetsTheFolderAndWhatTheLinesGave(t *testing.T) {
 		{Name: "one", Command: []string{"exit", "3"}, Outputs: []string{"a/b", "c"}}, {Name: "two", Command: []string{"exit", "0"}, Outputs: []string{"large", "small"}}}))
 	require.NoError(t, b.store.Admit(ctx, set.ID, 1))
 	require.NoError(t, b.store.Admit(ctx, set.ID, 2))
-	stop := b.run(b.follower("cpy_a"))
+	stop := b.run(b.member("cpy_a"))
 	for n := 1; n <= 2; n++ {
 		lines, err := b.store.Lines(ctx, set.ID)
 		require.NoError(t, err)

@@ -266,8 +266,8 @@ func (p *program) router() *authz.Router {
 	return rt
 }
 
-func (p *program) follower(id string) *follow.Follower {
-	return &follow.Follower{ID: id, Store: p.store(), Place: p.place, Files: p.files,
+func (p *program) member(id string) *follow.Member {
+	return &follow.Member{Copy: id, Store: p.store(), Place: p.place, Files: p.files,
 		Row:    store.Place{Kind: p.placeKind, Name: p.placeKind, DefaultLevel: domain.LevelNormal, Adapters: p.adapters},
 		AtOnce: runsAtOnce, Every: lookEvery, Lost: lostAfter, Patience: patience, InputsIn: inputsIn, OutputIn: outputIn, ResultIn: resultIn}
 }
@@ -371,7 +371,7 @@ func (p *program) serve(ctx context.Context) error {
 				work.Go(func() {
 					(&sets.Keeper{Store: p.store(), Files: p.files, Every: lookEvery, Patience: patience, InputsIn: inputsIn}).Run(following)
 				})
-				p.follower(id).Run(following)
+				p.member(id).Run(following)
 			}
 		})
 	}

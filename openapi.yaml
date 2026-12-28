@@ -72,7 +72,7 @@ paths:
   /gleipnir/v1/runs/{id}/events:
     get:
       summary: What happened in a run, in order (gleipnir.run.read)
-      description: Ask again with the last position until a state event says completed, failed or interrupted. Nothing follows that event. A page can hold fewer events than the limit although more are there, because it holds about 8 MiB at most.
+      description: "Ask again with the last position until a state event says completed, failed or interrupted. Nothing follows that event. A page can hold fewer events than the limit although more are there, because it holds about 8 MiB at most. The output lies in the object store: while that cannot be reached, a page that would hold output answers 503 store_unavailable."
       parameters:
         - { $ref: "#/components/parameters/Id" }
         - { name: after, in: query, required: false, description: the position of the last event that is known, schema: { type: integer, minimum: 0, default: 0 } }
@@ -324,7 +324,7 @@ paths:
   /gleipnir/v1/members/{id}/runs:
     get:
       summary: The runs that a member has or had, the newest number first (gleipnir.place.manage)
-      description: "This is the copy of what the leader told. A member that has stopped calling shows its open runs as cut_off, and after surely_ended_at as lost."
+      description: "This is the copy of what the leader told. A member that has stopped calling shows its open runs as cut_off, and after surely_ended_at as lost. The runs that a member of the kind fake had before its `gleipnir follow` was lost are shown the same way. Nobody starts one of them again."
       parameters:
         - { $ref: "#/components/parameters/Id" }
         - { name: limit, in: query, schema: { type: integer } }
@@ -793,7 +793,7 @@ components:
             properties:
               run: { type: string }
               owner: { type: string }
-              number: { $ref: "#/components/schemas/PlaceNumber" }
+              number: { type: string, pattern: "^[0-9]+\\.[1-9][0-9]*$", description: "round and position; the round is 0 on a member of the kind fake, which has no log of the clusters" }
               state: { type: string, enum: [placed, ended, lost, cut_off] }
               note: { type: string }
               placed_at: { type: string, format: date-time }
@@ -872,7 +872,7 @@ components:
         ended_at: { type: [string, "null"], format: date-time }
     Event:
       type: object
-      description: "state: the run went to a state. output: a piece of the output. gap: output that was left out, because a run keeps 64 MiB, or because it was removed after 30 days. Output behind the first MiB, or behind 20,000 pieces, comes in blocks up to 5 seconds late; the order between the two streams is kept from block to block only."
+      description: "state: the run went to a state. output: a piece of the output. gap: output that was left out, because a run keeps 64 MiB, or because it was removed after 30 days. Output behind the first MiB, or behind 100,000 pieces, comes in blocks up to 5 seconds late; the order between the two streams is kept from block to block only. All output of a run that writes for minutes can come up to 5 seconds late."
       required: [position, at, type]
       additionalProperties: false
       properties:

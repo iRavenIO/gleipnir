@@ -63,7 +63,7 @@ func (f *flows) follow() (stop func()) {
 		(&sets.Keeper{Store: f.store, Files: f.files, Every: every, Patience: time.Hour, InputsIn: time.Hour}).Run(ctx)
 	})
 	work.Go(func() {
-		(&follow.Follower{ID: ids.New("cpy"), Store: f.store, Place: at, Files: f.files, Row: row, AtOnce: 8, Every: every, Lost: time.Minute,
+		(&follow.Member{Copy: ids.New("cpy"), Store: f.store, Place: at, Files: f.files, Row: row, AtOnce: 8, Every: every, Lost: time.Minute,
 			Patience: time.Hour, InputsIn: time.Hour, OutputIn: time.Hour, ResultIn: time.Hour}).Run(ctx)
 	})
 	stop = func() { cancel(); work.Wait() }

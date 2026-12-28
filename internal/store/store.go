@@ -11,8 +11,6 @@ import (
 var (
 	// ErrMoved says that somebody else moved the run, or drives it now.
 	ErrMoved = errors.New("store: the run was moved by another")
-	// ErrTaken says that the position of a state's event belongs to another event. The run did not move.
-	ErrTaken = errors.New("store: the position is taken")
 	// ErrOtherRequest says that the idempotency key belongs to another request.
 	ErrOtherRequest = errors.New("store: the key was used for another request")
 	// ErrNoPlace says that there is no such place.

@@ -307,7 +307,7 @@ func TestMigrate_TwiceIsSame(t *testing.T) {
 	s := prepare(t)
 	s.migrate()
 	first := s.read(tables)
-	require.Len(t, first, 13)
+	require.Len(t, first, 12)
 	s.migrate()
 	require.Equal(t, first, s.read(tables))
 }

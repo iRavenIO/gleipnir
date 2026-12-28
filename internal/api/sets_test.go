@@ -11,6 +11,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/gleipnir/internal/storetest"
 	"github.com/iRavenIO/odin/pkg/ids"
 )
 
@@ -103,7 +104,7 @@ func setReport(t *testing.T, end domain.LineState) {
 		require.NoError(t, err)
 		b.goOn(r.ID, domain.Preparing, domain.Starting, domain.Running, domain.Ending)
 		require.NoError(t, b.files.Put(ctx, files.Result(files.OfRun(r), 1), strings.NewReader(text), int64(len(text))))
-		require.NoError(t, b.store.KeepResult(ctx, r.ID, "cpy_a", []domain.ResultPart{{Name: "patch", SHA384: sum},
+		require.NoError(t, b.store.KeepResult(ctx, storetest.On(t, b.store, "test", r.ID), []domain.ResultPart{{Name: "patch", SHA384: sum},
 			{Number: 1, Name: r.Outputs[0], Bytes: int64(len(text)), SHA384: sum}}))
 		b.goOnFrom(r.ID, domain.Ending, 6, domain.Completed)
 		require.NoError(t, b.store.EndLine(ctx, set.ID, number, domain.LineRunning, end, ""))

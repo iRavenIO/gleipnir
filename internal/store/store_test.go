@@ -10,6 +10,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/rqtest"
 	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/gleipnir/internal/storetest"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/testkit"
 )
@@ -35,25 +36,33 @@ func queued(t *testing.T, s *store.Store, owner, key string) domain.Run {
 
 func positions(t *testing.T, s *store.Store, run string) (out []int64) {
 	t.Helper()
-	events, err := s.Events(t.Context(), run, 0, 200)
+	l, err := s.Log(t.Context(), run)
 	require.NoError(t, err)
-	for _, e := range events {
+	for _, e := range l.Marks {
 		out = append(out, e.Position)
 	}
 	return out
 }
 
-func TestMove_ManyWriters_OneWins(t *testing.T) {
-	s, _, _ := open(t)
+func at(run, member string, position int64) domain.Placement {
+	return domain.Placement{Number: domain.PlaceNumber{Position: position}, Run: run, Member: member}
+}
+
+func TestPlaceInside_ManyAtOnce_OneWins(t *testing.T) {
+	s, server, _ := open(t)
+	server.Twice(true)
 	r := queued(t, s, "usr_a", "k")
+	member, last, err := s.Speak(t.Context(), "test", "cpy_a", time.Minute)
+	require.NoError(t, err)
+	require.Zero(t, last)
 	var work sync.WaitGroup
-	won := make(chan string, 16)
-	for range 16 {
-		me := ids.New("cpy")
+	won := make(chan domain.Placement, 16)
+	for i := range 16 {
 		work.Go(func() {
-			err := s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Queued, To: domain.Preparing, Next: me, Position: 2})
+			p := at(r.ID, member, int64(i)+1)
+			err := s.PlaceInside(t.Context(), "cpy_a", p)
 			if err == nil {
-				won <- me
+				won <- p
 			} else if err != store.ErrMoved {
 				t.Error(err)
 			}
@@ -62,12 +71,22 @@ func TestMove_ManyWriters_OneWins(t *testing.T) {
 	work.Wait()
 	require.Len(t, won, 1)
 	require.Equal(t, []int64{1, 2}, positions(t, s, r.ID))
-	winner := <-won
-	require.ErrorIs(t, s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Preparing, To: domain.Starting, Follower: "cpy_other",
-		Next: "cpy_other", Position: 3}), store.ErrMoved)
-	require.NoError(t, s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Preparing, To: domain.Starting, Follower: winner,
-		Next: winner, Position: 3}))
-	require.Error(t, s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Starting, To: domain.Completed, Follower: winner, Next: winner, Position: 4}))
+	p := <-won
+	move := store.Move{Run: r.ID, From: domain.Preparing, To: domain.Starting, On: p, Position: 3}
+	other := move
+	other.On.Number.Position++
+	require.ErrorIs(t, s.Move(t.Context(), other), store.ErrMoved)
+	other = move
+	other.On.Member = "mem_other"
+	require.ErrorIs(t, s.Move(t.Context(), other), store.ErrMoved)
+	require.NoError(t, s.Move(t.Context(), move))
+	require.Error(t, s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Starting, To: domain.Completed, On: p, Position: 4}))
+
+	// A number that another run has is not given twice, and the run waits on.
+	next := queued(t, s, "usr_a", "l")
+	require.ErrorIs(t, s.PlaceInside(t.Context(), "cpy_a", at(next.ID, member, p.Number.Position)), store.ErrMoved)
+	require.ErrorIs(t, s.PlaceInside(t.Context(), "cpy_b", at(next.ID, member, 99)), store.ErrMoved)
+	require.NoError(t, s.PlaceInside(t.Context(), "cpy_a", at(next.ID, member, 99)))
 }
 
 // Package rq sends a write again when its answer was lost.
@@ -75,43 +94,22 @@ func TestWrites_ArrivingTwice_CountOnce(t *testing.T) {
 	s, server, _ := open(t)
 	server.Twice(true)
 	r := queued(t, s, "usr_a", "k")
-	for i, to := range []domain.State{domain.Preparing, domain.Starting, domain.Running} {
-		from := []domain.State{domain.Queued, domain.Preparing, domain.Starting}[i]
-		m := store.Move{Run: r.ID, From: from, To: to, Follower: "cpy_a", Next: "cpy_a", Position: int64(i) + 2}
-		if i == 0 {
-			m.Follower = ""
-		}
-		require.NoError(t, s.Move(t.Context(), m))
-	}
-	said := []domain.Event{{Position: 5, Type: "output", Stream: "stdout", Data: []byte{0, 255, 'a'}}, {Position: 6, Type: "gap", Bytes: 7}}
-	require.NoError(t, s.Append(t.Context(), r.ID, "cpy_a", said))
-	require.ErrorIs(t, s.Append(t.Context(), r.ID, "cpy_b", []domain.Event{{Position: 7, Type: "output", Data: []byte("x")}}), store.ErrMoved)
-	require.Equal(t, []int64{1, 2, 3, 4, 5, 6}, positions(t, s, r.ID))
-	got, err := s.Events(t.Context(), r.ID, 4, 1)
+	storetest.GoOn(t, s, "test", r.ID, domain.Preparing, domain.Starting, domain.Running)
+	require.Equal(t, []int64{1, 2, 3, 4}, positions(t, s, r.ID))
+	on := storetest.On(t, s, "test", r.ID)
+	require.NoError(t, s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Running, To: domain.Ending, On: on, Position: 9, LeftOut: 7}))
+	l, err := s.Log(t.Context(), r.ID)
 	require.NoError(t, err)
-	require.Equal(t, said[:1], got)
-	last, err := s.LastPosition(t.Context(), r.ID)
+	require.Len(t, l.Marks, 6)
+	gap := l.Marks[4]
+	require.Equal(t, domain.Event{Position: 8, At: gap.At, Type: domain.EventGap, Bytes: 7}, gap)
+	require.Equal(t, domain.Ending, l.Marks[5].State)
+	require.EqualValues(t, 9, l.Marks[5].Position)
+	require.NoError(t, s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Ending, To: domain.Completed, On: on, Position: 10}))
+	found, err := s.PlacementsOf(t.Context(), on.Member, domain.PlaceNumber{}, 10)
 	require.NoError(t, err)
-	require.EqualValues(t, 6, last)
-}
-
-func TestMove_OntoATakenPosition_ChangesNothing(t *testing.T) {
-	s, server, _ := open(t)
-	r := queued(t, s, "usr_a", "k")
-	move := func(from, to domain.State, follower string, position int64) error {
-		return s.Move(t.Context(), store.Move{Run: r.ID, From: from, To: to, Follower: follower, Next: "cpy_a", Position: position})
-	}
-	require.NoError(t, move(domain.Queued, domain.Preparing, "", 2))
-	require.NoError(t, move(domain.Preparing, domain.Starting, "cpy_a", 3))
-	require.NoError(t, move(domain.Starting, domain.Running, "cpy_a", 4))
-	require.NoError(t, s.Append(t.Context(), r.ID, "cpy_a", []domain.Event{{Position: 5, Type: "output", Stream: "stdout", Data: []byte("late")}}))
-	require.ErrorIs(t, move(domain.Running, domain.Ending, "cpy_a", 5), store.ErrTaken)
-	now, err := s.Run(t.Context(), "usr_a", r.ID)
-	require.NoError(t, err)
-	require.Equal(t, domain.Running, now.State)
-	server.Twice(true)
-	require.NoError(t, move(domain.Running, domain.Ending, "cpy_a", 6))
-	require.Equal(t, []int64{1, 2, 3, 4, 5, 6}, positions(t, s, r.ID))
+	require.Len(t, found, 1)
+	require.Equal(t, domain.PlacementEnded, found[0].State)
 }
 
 func TestCreate_SameKey(t *testing.T) {
@@ -136,29 +134,45 @@ func TestAskStop_OfAQueuedRun_EndsIt(t *testing.T) {
 	require.Equal(t, "Because.", *got.Cause)
 	require.NotNil(t, got.EndedAt)
 	require.Equal(t, []int64{1, 2}, positions(t, s, r.ID))
-	none, err := s.InQueue(t.Context(), "test", true, 10)
+	none, err := s.InQueue(t.Context(), r.Place, true, 10)
 	require.NoError(t, err)
 	require.Empty(t, none)
 }
 
-func TestAdopt_OnlyFromAFollowerThatIsGone(t *testing.T) {
-	s, _, clk := open(t)
-	r := queued(t, s, "usr_a", "k")
-	require.NoError(t, s.Seen(t.Context(), "cpy_a"))
-	require.NoError(t, s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Queued, To: domain.Preparing, Next: "cpy_a", Position: 2}))
-	adopt := func(who string) int {
-		require.NoError(t, s.Seen(t.Context(), who))
-		got, err := s.Adopt(t.Context(), who, "test", 30*time.Second, 10)
+// The runs of a copy that is gone are cut off, and no other copy gets them.
+func TestSpeak_OneCopyAtATime(t *testing.T) {
+	s, server, clk := open(t)
+	server.Twice(true)
+	speaks := func(who string) bool {
+		t.Helper()
+		member, _, err := s.Speak(t.Context(), "test", who, 30*time.Second)
 		require.NoError(t, err)
-		return len(got)
+		return member != ""
 	}
+	r := queued(t, s, "usr_a", "k")
+	require.True(t, speaks("cpy_a"))
+	require.NoError(t, s.PlaceInside(t.Context(), "cpy_a", at(r.ID, r.Place, 1)))
+	last := clk.Now().UnixMilli()
 	clk.Add(30 * time.Second)
-	require.Zero(t, adopt("cpy_b"))
+	require.False(t, speaks("cpy_b"))
 	clk.Add(time.Millisecond)
-	require.Equal(t, 1, adopt("cpy_b"))
-	require.Zero(t, adopt("cpy_c"))
-	require.ErrorIs(t, s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Preparing, To: domain.Starting, Follower: "cpy_a", Next: "cpy_a",
-		Position: 3}), store.ErrMoved)
+	require.True(t, speaks("cpy_b"))
+	require.False(t, speaks("cpy_a"))
+	require.ErrorIs(t, s.PlaceInside(t.Context(), "cpy_b", at(r.ID, r.Place, 2)), store.ErrMoved)
+	none, err := s.InQueue(t.Context(), r.Place, true, 10)
+	require.NoError(t, err)
+	require.Empty(t, none)
+	found, err := s.PlacementsOf(t.Context(), r.Place, domain.PlaceNumber{}, 10)
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	require.Equal(t, last, *found[0].CutOffAt)
+	// It may come back and say how the run ended.
+	require.NoError(t, s.Move(t.Context(), store.Move{Run: r.ID, From: domain.Preparing, To: domain.Interrupted, On: at(r.ID, r.Place, 1), Position: 3}))
+
+	require.NoError(t, s.Silent(t.Context(), "cpy_a"))
+	require.False(t, speaks("cpy_a"))
+	require.NoError(t, s.Silent(t.Context(), "cpy_b"))
+	require.True(t, speaks("cpy_a"))
 }
 
 func TestRuns_OfTheirOwnerAndTenantOnly(t *testing.T) {
