@@ -175,8 +175,13 @@ var (
 func Open(caller context.Context, objects Objects, c clock.Clock, round uint64, patience time.Duration) (*Store, error) {
 	ctx, stop := context.WithCancel(context.WithoutCancel(caller))
 	s := &Store{objects: objects, clock: c, patience: patience, ctx: ctx, stop: stop, lost: make(chan struct{}), loose: map[part]bool{}}
-	defer context.AfterFunc(caller, stop)()
-	if err := s.open(round); err != nil {
+	stays := context.AfterFunc(caller, stop)
+	err := s.open(round)
+	if !stays() && err == nil {
+		// The caller gave up at the last moment, and the store is stopped already.
+		err = caller.Err()
+	}
+	if err != nil {
 		stop()
 		return nil, err
 	}
@@ -475,16 +480,29 @@ func again(err error) error {
 }
 
 // Sweep deletes what no head names: objects that a process wrote before it died, and rounds that are over for a day. It touches only what was
-// written in an earlier turn than this one, so it takes nothing that another process is about to name, even when this one speaks no more.
+// written in an earlier turn than this one, and does nothing when this process speaks no more.
 func (s *Store) Sweep(ctx context.Context) error {
 	s.mu.RLock()
-	turn, now, named := s.head.Turn, s.clock.Now(), map[part]bool{}
+	turn, speaker, now, named := s.head.Turn, s.head.Speaker, s.clock.Now(), map[part]bool{}
 	s.head.named(named)
 	s.mu.RUnlock()
+	var is head
 	// The parts come first: what a round that is closed in between names was named by the head of this turn.
 	parts, err := s.objects.List(ctx, kindPart)
 	if err != nil {
 		return err
+	}
+	// What is in this list was written before this moment. If this process still speaks now, whoever comes next counts on from its turn. If
+	// somebody deleted the head, a new log may count from a lower one.
+	if o, err := s.objects.Get(ctx, headName); errors.Is(err, kube.ErrNotFound) {
+		return ErrLost
+	} else if err != nil {
+		return err
+	} else if err := json.Unmarshal(o.Data, &is); err != nil {
+		return err
+	}
+	if is.Speaker != speaker {
+		return ErrLost
 	}
 	closed, err := s.objects.List(ctx, kindClosed)
 	if err != nil {

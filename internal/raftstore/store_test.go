@@ -420,6 +420,25 @@ func TestOpen_TheHeadAloneIsGone(t *testing.T) {
 	has(t, s, 1, 1, 2)
 }
 
+// The head is deleted by hand while a process of a high turn lives that never wrote an entry. The new log counts from a lower turn, and the old
+// process takes nothing from it.
+func TestSweep_AfterTheHeadWasDeleted(t *testing.T) {
+	clk := testkit.Clock(began)
+	server := kubetest.New(t, clk)
+	require.NoError(t, opened(t, server, server.Pod(), 1).StoreLogs(entries(1, 1, 2)))
+	opened(t, server, server.Pod(), 1)
+	old := opened(t, server, server.Pod(), 1)
+	require.NoError(t, server.Pod().Delete(t.Context(), headName))
+	clk.Add(time.Hour)
+	require.ErrorIs(t, old.Sweep(t.Context()), ErrLost)
+	next := opened(t, server, server.Pod(), 1)
+	require.Less(t, next.head.Turn, old.head.Turn)
+	require.NoError(t, next.StoreLogs(entries(1, 3, 2)))
+	clk.Add(time.Hour)
+	require.ErrorIs(t, old.Sweep(t.Context()), ErrLost)
+	has(t, opened(t, server, server.Pod(), 1), 1, 3, 2)
+}
+
 func TestReset_KeepsTheOldRoundForADay(t *testing.T) {
 	clk := testkit.Clock(began)
 	server := kubetest.New(t, clk)
@@ -461,7 +480,7 @@ func TestTheOneBefore(t *testing.T) {
 	// The next one has written an entry that no head names yet, while the one before sweeps.
 	p, err := next.put([]byte("{}"))
 	require.NoError(t, err)
-	require.NoError(t, first.Sweep(t.Context()))
+	require.ErrorIs(t, first.Sweep(t.Context()), ErrLost)
 	require.Contains(t, server.Names(), p.name())
 
 	require.ErrorIs(t, first.SetUint64([]byte("term"), 9), ErrLost)
@@ -469,7 +488,6 @@ func TestTheOneBefore(t *testing.T) {
 	require.ErrorIs(t, first.StoreLogs(entries(4, 4, 7)), ErrLost)
 	require.ErrorIs(t, first.DeleteRange(1, 3), ErrLost)
 	require.ErrorIs(t, first.Reset(2, nil), ErrLost)
-	require.NoError(t, first.Sweep(t.Context()))
 	has(t, next, 1, 5, 2)
 	last := opened(t, server, server.Pod(), 1)
 	has(t, last, 1, 5, 2)
@@ -575,6 +593,30 @@ func TestOpen_WhatIsMissing(t *testing.T) {
 	cancel()
 	_, err = Open(gone, server.Pod().Dies(0, false), server.Clock, 1, time.Hour)
 	require.ErrorIs(t, err, kube.ErrDoubt)
+}
+
+// after calls do when an object was read.
+type after struct {
+	Objects
+	do func(name string)
+}
+
+func (a after) Get(ctx context.Context, name string) (kube.Object, error) {
+	o, err := a.Objects.Get(ctx, name)
+	a.do(name)
+	return o, err
+}
+
+func TestOpen_GivenUpAtTheEnd(t *testing.T) {
+	server := kubetest.New(t, testkit.Clock(began))
+	require.NoError(t, opened(t, server, server.Pod(), 1).StoreLogs(entries(1, 1, 2)))
+	ctx, cancel := context.WithCancel(t.Context())
+	_, err := Open(ctx, after{server.Pod(), func(name string) {
+		if name != headName {
+			cancel()
+		}
+	}}, server.Clock, 1, soon)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 // The library runs on the three stores, dies, and goes on where it was.
