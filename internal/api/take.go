@@ -445,9 +445,14 @@ func (h *Handlers) where(r *http.Request, id string) (store.Place, error) {
 		return store.Place{}, err
 	}
 	for _, e := range list.Members {
-		if e.State == members.Active && (id == "" || id == e.ID) {
-			return store.Place{ID: e.ID, Kind: store.KindCluster, DefaultLevel: domain.LevelNormal}, nil
+		if e.State != members.Active || id != "" && id != e.ID {
+			continue
 		}
+		at := store.Place{ID: e.ID, Kind: store.KindCluster, Offer: domain.Offer{Levels: e.Offers(), ServeBelow: e.ServeBelow}}
+		if e.ServeBelow != "" {
+			at.By, err = h.Store.ServeBelowBy(r.Context(), e.ID)
+		}
+		return at, err
 	}
 	return store.Place{}, store.ErrNoPlace
 }

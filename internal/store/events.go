@@ -10,12 +10,16 @@ import (
 
 // mark is an event in the row of its run: a change of its state, or a gap. That with which the output ends can hold a doubt.
 type mark struct {
-	Position int64         `json:"position"`
-	At       int64         `json:"at"`
-	State    string        `json:"state,omitempty"`
-	Cause    *string       `json:"cause,omitempty"`
-	Bytes    int64         `json:"bytes,omitempty"`
-	Doubt    *domain.Doubt `json:"doubt,omitempty"`
+	Position int64   `json:"position"`
+	At       int64   `json:"at"`
+	State    string  `json:"state,omitempty"`
+	Cause    *string `json:"cause,omitempty"`
+	// The level of the run, in its first event.
+	Level     string        `json:"level,omitempty"`
+	Asked     string        `json:"level_asked,omitempty"`
+	LoweredBy string        `json:"level_lowered_by,omitempty"`
+	Bytes     int64         `json:"bytes,omitempty"`
+	Doubt     *domain.Doubt `json:"doubt,omitempty"`
 }
 
 func (m mark) text() string {
@@ -41,6 +45,9 @@ func (s *Store) Log(ctx context.Context, run string) (domain.Log, error) {
 	}
 	for _, m := range marks {
 		e := domain.Event{Position: m.Position, At: m.At, Type: domain.EventState, State: domain.State(m.State), Cause: m.Cause, Bytes: m.Bytes}
+		if m.Level != "" {
+			e.Given = &domain.GivenLevel{Level: m.Level, Asked: m.Asked, LoweredBy: m.LoweredBy}
+		}
 		if m.Doubt != nil {
 			l.Doubt = m.Doubt
 		}

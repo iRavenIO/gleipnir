@@ -28,7 +28,7 @@ func TestSets(t *testing.T) {
 	b.place()
 	e := b.refused("invalid_request", 400, me, "POST", setsPath, "a", flow)
 	require.Equal(t, map[string]any{"field": "adapter"}, e["details"], "the place offers none yet")
-	require.NoError(t, b.store.EnsurePlace(t.Context(), store.Place{Kind: "test", Name: "test", DefaultLevel: "normal", Adapters: []string{"tool"}}))
+	require.NoError(t, b.store.EnsurePlace(t.Context(), store.Place{Kind: "test", Name: "test", Adapters: []string{"tool"}}))
 
 	status, first := b.call(me, "POST", setsPath, "a", flow)
 	require.Equal(t, 201, status, first)

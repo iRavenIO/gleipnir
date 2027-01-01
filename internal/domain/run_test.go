@@ -39,7 +39,7 @@ func TestRequest_Check(t *testing.T) {
 	require.Empty(t, good().Check())
 	for want, change := range map[string][]func(*Request){
 		"kind":  {func(r *Request) { r.Kind = "" }, func(r *Request) { r.Kind = "agent" }},
-		"level": {func(r *Request) { r.Level = "isolated" }},
+		"level": {func(r *Request) { r.Level = "other" }},
 		"image": {func(r *Request) { r.Image = "" }, func(r *Request) { r.Image = "example.org/a:latest" }},
 		"command": {func(r *Request) { r.Command = nil }, func(r *Request) { r.Command = []string{""} },
 			func(r *Request) { r.Command = []string{"a\x00"} }, func(r *Request) { r.Command = make([]string, 1001); r.Command[0] = "a" },

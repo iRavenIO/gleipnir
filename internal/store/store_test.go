@@ -20,7 +20,7 @@ func open(t *testing.T) (*store.Store, *rqtest.Server, *testkit.FakeClock) {
 	db, server := rqtest.Open(t)
 	clk := testkit.Clock(time.UnixMilli(1_800_000_000_000))
 	s := &store.Store{DB: db, Tenant: "tnt_a", Clock: clk}
-	require.NoError(t, s.EnsurePlace(t.Context(), store.Place{Kind: "test", Name: "test", DefaultLevel: "normal"}))
+	require.NoError(t, s.EnsurePlace(t.Context(), store.Place{Kind: "test", Name: "test"}))
 	return s, server, clk
 }
 

@@ -25,6 +25,12 @@ const (
 // MayManage is the permission of who takes clusters in and lets them go.
 const MayManage = "gleipnir.place.manage"
 
+// The settings of the level of a run: that of a run that names none, and who may ask for which.
+const (
+	DefaultLevel = "gleipnir.level.default"
+	RunLevels    = "gleipnir.run.levels"
+)
+
 // memberRate is how many calls a minute a controller may make.
 const memberRate = 3000
 
@@ -34,6 +40,11 @@ type Handlers struct {
 	Files files.Store
 	// Members checks who is a member. It is nil in an installation without keys of administrators.
 	Members *members.Directory
+	// Settings has DefaultLevel and RunLevels.
+	Settings interface {
+		Text(name string) string
+		Map(name string) map[string]string
+	}
 }
 
 // Routes registers the routes.
@@ -92,11 +103,25 @@ func owner(r *http.Request, permission string) (string, error) {
 
 func moment(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z07:00") }
 
+// givenLevel is the level of a run, the one that it asked for, and who allowed a lower one.
+type givenLevel struct {
+	Level     string `json:"level,omitempty"`
+	Asked     string `json:"level_asked,omitempty"`
+	LoweredBy string `json:"level_lowered_by,omitempty"`
+}
+
+func showLevel(l *domain.GivenLevel) givenLevel {
+	if l == nil {
+		return givenLevel{}
+	}
+	return givenLevel(*l)
+}
+
 type run struct {
-	ID        string        `json:"id"`
-	Owner     string        `json:"owner"`
-	Kind      string        `json:"kind"`
-	Level     string        `json:"level"`
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
+	Kind  string `json:"kind"`
+	givenLevel
 	Image     string        `json:"image"`
 	Command   []string      `json:"command"`
 	Limits    domain.Limits `json:"limits"`
@@ -110,7 +135,7 @@ type run struct {
 }
 
 func show(r domain.Run) run {
-	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, Level: r.Level, Image: r.Image, Command: r.Command, Limits: r.Limits,
+	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, givenLevel: showLevel(&r.GivenLevel), Image: r.Image, Command: r.Command, Limits: r.Limits,
 		Place: r.Place, Inputs: r.Inputs, Outputs: r.Outputs, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
 	if r.EndedAt != nil {
 		at := moment(*r.EndedAt)
@@ -129,4 +154,6 @@ type event struct {
 	Stream   string       `json:"stream,omitempty"`
 	Data     []byte       `json:"data,omitempty"`
 	Bytes    int64        `json:"bytes,omitempty"`
+	// Only the first event has them.
+	givenLevel
 }

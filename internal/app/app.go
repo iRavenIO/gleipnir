@@ -18,7 +18,6 @@ import (
 
 	root "github.com/iRavenIO/gleipnir"
 	"github.com/iRavenIO/gleipnir/internal/api"
-	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/follow"
 	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/place"
@@ -261,14 +260,14 @@ func (p *program) router() *authz.Router {
 		Verifier:     credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{}),
 	})
 	if p.service == serviceAPI {
-		(&api.Handlers{Store: p.store(), Files: p.files, Members: p.directory()}).Routes(rt)
+		(&api.Handlers{Store: p.store(), Files: p.files, Members: p.directory(), Settings: p.settings}).Routes(rt)
 	}
 	return rt
 }
 
 func (p *program) member(id string) *follow.Member {
 	return &follow.Member{Copy: id, Store: p.store(), Place: p.place, Files: p.files,
-		Row:    store.Place{Kind: p.placeKind, Name: p.placeKind, DefaultLevel: domain.LevelNormal, Adapters: p.adapters},
+		Row:    store.Place{Kind: p.placeKind, Name: p.placeKind, Adapters: p.adapters},
 		AtOnce: runsAtOnce, Every: lookEvery, Lost: lostAfter, Patience: patience, InputsIn: inputsIn, OutputIn: outputIn, ResultIn: resultIn}
 }
 

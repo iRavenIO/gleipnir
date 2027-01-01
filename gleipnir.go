@@ -12,7 +12,12 @@ import (
 //go:embed migrations/*.sql
 var Migrations embed.FS
 
-// Settings declares the settings of Gleipnir. It has none of its own yet and needs the object store.
+// Settings declares the settings of Gleipnir. It needs the object store.
 func Settings() *settings.Set {
-	return settings.Declare("gleipnir", nil).Needs("object_store")
+	return settings.Declare("gleipnir", []settings.Def{
+		// The level of a run that names none.
+		{Name: "gleipnir.level.default", Type: "text", Default: "normal", Allowed: []string{"normal", "isolated"}},
+		// Who may ask for which level: a group, or * for everybody, and its levels with commas between them. Empty: everybody may ask for every level.
+		{Name: "gleipnir.run.levels", Type: "map", Default: map[string]string{}},
+	}).Needs("object_store")
 }

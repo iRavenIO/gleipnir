@@ -509,7 +509,8 @@ components:
       additionalProperties: false
       properties:
         kind: { type: string, enum: [command] }
-        level: { type: string, enum: [normal], description: without it the default level of the place }
+        level: { type: string, enum: [normal, isolated], description: "normal is an ordinary pod, isolated a pod in a small machine of its own; without it the setting gleipnir.level.default. 409 level_unavailable where no place offers it, 403 level_not_allowed by the setting gleipnir.run.levels" }
+        level_exact: { type: boolean, default: false, description: "refuse the run with 409 level_unavailable rather than run it at a lower level, which a place may do where an administrator allowed it" }
         image: { type: string, enum: [standard] }
         command: { $ref: "#/components/schemas/Command" }
         limits: { $ref: "#/components/schemas/Limits" }
@@ -542,7 +543,7 @@ components:
         kind: { type: string, enum: [flow] }
         adapter: { type: string, description: the name of an adapter that the place offers }
         scenario: { type: string, minLength: 1, maxLength: 200, description: "the name of a scenario, or all; it does not begin with - and has no control character" }
-        level: { type: string, enum: [normal], description: without it the default level of the place }
+        level: { type: string, enum: [normal], description: a set runs at this level alone }
         limits: { $ref: "#/components/schemas/Limits" }
         place: { type: string, description: the id of a place; without it the first one }
         inputs:
@@ -600,7 +601,7 @@ components:
         changes: { type: array, items: { $ref: "#/components/schemas/SignedChange" } }
     Member:
       type: object
-      required: [id, kind, state, address, vote, public_key, core_pin, tags, protocol, version, created_at, last_call, free, round, term, list_version, log_head, check, alarm, alarm_at]
+      required: [id, kind, state, address, vote, public_key, core_pin, tags, protocol, version, created_at, last_call, free, round, term, list_version, log_head, check, alarm, alarm_at, levels, serve_below, serve_below_by]
       additionalProperties: false
       properties:
         id: { type: string, pattern: "^mem_" }
@@ -631,6 +632,10 @@ components:
         check: { type: [object, "null"] }
         alarm: { type: [string, "null"], description: "the last thing it did that no honest controller does: term_too_far or log_went_back" }
         alarm_at: { type: [string, "null"], format: date-time }
+        levels: { type: array, items: { type: string, enum: [normal, isolated] }, description: the levels that it offers }
+        serve_below: { type: string, enum: ["", normal], description: "the level at which it serves a run that asks for a higher one than it offers; empty: it refuses such a run" }
+        serve_below_by: { type: [string, "null"], description: who sent the change that set serve_below }
+        note: { type: string, description: "there with serve_below: what that means for the runs" }
     SignedChange:
       type: object
       required: [change, key, signature]
@@ -882,13 +887,15 @@ components:
       enum: [queued, preparing, waiting, starting, running, ending, completed, failed, interrupted]
     Run:
       type: object
-      required: [id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at]
+      required: [id, owner, kind, level, level_asked, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at]
       additionalProperties: false
       properties:
         id: { type: string, pattern: "^run_" }
         owner: { type: string, description: "the id of the user, or of the key when it acts for nobody" }
         kind: { type: string, enum: [command] }
-        level: { type: string, enum: [normal] }
+        level: { type: string, enum: [normal, isolated], description: the level at which it runs }
+        level_asked: { type: string, enum: [normal, isolated], description: the level that it asked for }
+        level_lowered_by: { type: string, description: "the administrator who allowed the place to serve it at a lower level than it asked for; only then is this field here" }
         image: { type: string }
         command: { $ref: "#/components/schemas/Command" }
         limits: { $ref: "#/components/schemas/Limits" }
@@ -913,3 +920,6 @@ components:
         stream: { type: string, enum: [stdout, stderr] }
         data: { type: string, contentEncoding: base64, description: the bytes of the output }
         bytes: { type: integer, minimum: 1, description: how many bytes were left out }
+        level: { type: string, enum: [normal, isolated], description: "only in the first event, as the next two: the level of the run" }
+        level_asked: { type: string, enum: [normal, isolated] }
+        level_lowered_by: { type: string }

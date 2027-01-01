@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/odin/pkg/ids"
 )
 
@@ -43,6 +44,28 @@ type Entry struct {
 	Address   string   `json:"address"`
 	Vote      bool     `json:"vote"`
 	Tags      []string `json:"tags"`
+	// Levels are the levels that runs get here; none means an ordinary pod alone.
+	Levels []string `json:"levels,omitempty"`
+	// ServeBelow is the level at which a run is served that asks for a higher one than Levels has, or empty for none.
+	ServeBelow string `json:"serve_below,omitempty"`
+}
+
+// Offers are the levels that the member offers.
+func (e Entry) Offers() []string {
+	if len(e.Levels) == 0 {
+		return []string{domain.LevelNormal}
+	}
+	return e.Levels
+}
+
+func (e Entry) levelsAllowed() bool {
+	known := domain.Levels()
+	for i, l := range e.Levels {
+		if !slices.Contains(known, l) || slices.Contains(e.Levels[:i], l) {
+			return false
+		}
+	}
+	return e.Levels == nil || len(e.Levels) > 0
 }
 
 func (e Entry) counts() bool { return e.State == Active || e.State == Draining }
@@ -245,6 +268,10 @@ func (l List) allowed(e Entry) error {
 		return Rule("vote")
 	case !TagsAllowed(e.Tags) || slices.ContainsFunc(e.Tags, func(t string) bool { return strings.HasPrefix(t, OwnTags) }):
 		return Rule("tags")
+	case !e.levelsAllowed():
+		return Rule("levels")
+	case e.ServeBelow != "" && (e.ServeBelow != domain.LevelNormal || !slices.Contains(e.Offers(), domain.LevelNormal)):
+		return Rule("serve_below")
 	}
 	before, there := l.Members[e.ID]
 	switch {
@@ -291,5 +318,6 @@ func (t Trust) Replay(changes []Signed) (List, error) {
 // Same tells whether two entries say the same.
 func (e Entry) Same(o Entry) bool {
 	return e.ID == o.ID && e.State == o.State && e.PublicKey == o.PublicKey && e.Address == o.Address && e.Vote == o.Vote &&
-		slices.Equal(e.CorePin, o.CorePin) && slices.Equal(e.Tags, o.Tags)
+		slices.Equal(e.CorePin, o.CorePin) && slices.Equal(e.Tags, o.Tags) &&
+		slices.Equal(e.Offers(), o.Offers()) && e.ServeBelow == o.ServeBelow
 }

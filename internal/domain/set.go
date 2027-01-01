@@ -97,7 +97,7 @@ func (r SetRequest) Check() string {
 		return "adapter"
 	case !scenarioAllowed(r.Scenario):
 		return "scenario"
-	case r.Level != "" && !levels[r.Level]:
+	case r.Level != "" && r.Level != LevelNormal:
 		return "level"
 	case r.Limits.check() != "":
 		return r.Limits.check()

@@ -39,7 +39,7 @@ func open(t *testing.T) *bench {
 	for i := range b.copies {
 		b.copies[i] = &Keeper{Store: b.store, Files: b.files, Every: time.Millisecond, Patience: 5 * time.Minute, InputsIn: time.Hour}
 	}
-	require.NoError(t, b.store.EnsurePlace(t.Context(), store.Place{Kind: "test", Name: "test", DefaultLevel: "normal", Adapters: []string{"tool"}}))
+	require.NoError(t, b.store.EnsurePlace(t.Context(), store.Place{Kind: "test", Name: "test", Adapters: []string{"tool"}}))
 	at, err := b.store.Place(t.Context(), "")
 	require.NoError(t, err)
 	require.Equal(t, []string{"tool"}, at.Adapters)
