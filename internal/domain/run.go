@@ -21,8 +21,6 @@ func init() {
 const (
 	// KindCommand is a run of one command.
 	KindCommand = "command"
-	// LevelNormal is the level of an ordinary pod.
-	LevelNormal = "normal"
 	// ImageStandard is the name of the image that every place offers.
 	ImageStandard = "standard"
 
@@ -53,7 +51,7 @@ const (
 const KeepFiles = 30 * 24 * time.Hour
 
 var kinds = map[string]bool{KindCommand: true}
-var levels = map[string]bool{LevelNormal: true}
+var levels = map[string]bool{LevelNormal: true, LevelIsolated: true}
 var images = map[string]bool{ImageStandard: true}
 
 // Limits are the bounds of a run.
@@ -74,14 +72,16 @@ type Inputs struct {
 
 // Request is what a caller asks for. An empty Level or Place is chosen by the installation.
 type Request struct {
-	Kind    string   `json:"kind"`
-	Level   string   `json:"level"`
-	Image   string   `json:"image"`
-	Command []string `json:"command"`
-	Limits  Limits   `json:"limits"`
-	Place   string   `json:"place"`
-	Inputs  Inputs   `json:"inputs"`
-	Outputs []string `json:"outputs"`
+	Kind  string `json:"kind"`
+	Level string `json:"level"`
+	// LevelExact refuses a place that would serve the run at a lower level. It is left out of the hash of a request without it.
+	LevelExact bool     `json:"level_exact,omitempty"`
+	Image      string   `json:"image"`
+	Command    []string `json:"command"`
+	Limits     Limits   `json:"limits"`
+	Place      string   `json:"place"`
+	Inputs     Inputs   `json:"inputs"`
+	Outputs    []string `json:"outputs"`
 }
 
 // Check returns the first field that is not allowed, or an empty string.
@@ -156,10 +156,11 @@ func ValidKey(key string) bool { return keyForm.MatchString(key) }
 
 // Run is one run.
 type Run struct {
-	ID, Owner, Kind, Level, Image string
-	Command                       []string
-	Limits                        Limits
-	Place                         string
+	ID, Owner, Kind, Image string
+	GivenLevel
+	Command []string
+	Limits  Limits
+	Place   string
 	// Bound are the members that it may go to. An empty list means any.
 	Bound     []string
 	Inputs    Inputs
@@ -191,7 +192,9 @@ type Event struct {
 	Type         string
 	State        State
 	Cause        *string
-	Stream       string
+	// Given is the level of the run, in its first event.
+	Given  *GivenLevel
+	Stream string
 	// Block says that Data is output behind the first of the run. It becomes a gap when the files of the run are removed.
 	Block bool
 	Data  []byte

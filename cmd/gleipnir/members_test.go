@@ -172,6 +172,37 @@ func TestMembers_FromTheKeyToASecondCluster(t *testing.T) {
 }
 
 // The installation lies: it shows another key for the member, or changes that nobody signed.
+// A run with a machine of its own may run in an ordinary pod only after an administrator typed that.
+func TestMembers_Levels(t *testing.T) {
+	b := open(t)
+	one, fingerprint := b.join()
+	_, err := b.run("", "levels", one, "--serve-below", "normal")
+	require.ErrorContains(t, err, "no confirmed member")
+	b.good("confirm", one, "--fingerprint", fingerprint, "--address", address)
+	require.Contains(t, b.good("list"), one+"  active, has the vote, offers normal,")
+
+	_, err = b.run("yes\n", "levels", one, "--serve-below", "normal")
+	require.ErrorContains(t, err, "nothing was signed")
+	_, err = b.run(shared+"\n", "levels", one, "--serve-below", "normal")
+	require.NoError(t, err)
+	require.Contains(t, b.good("list"), "offers normal, serves isolated runs at normal,")
+	b.good("drain", one)
+	b.good("resume", one)
+	require.Contains(t, b.good("list"), "serves isolated runs at normal,", "another change keeps it")
+	require.Contains(t, b.good("levels", one, "--level", "normal", "--level", "isolated"), "Done")
+	list := b.good("list")
+	require.Contains(t, list, "offers normal and isolated,")
+	require.NotContains(t, list, "serves")
+	for _, args := range [][]string{{"--level", "none"}, {"--level", "normal", "--level", "normal"}} {
+		_, err = b.run("", append([]string{"levels", one}, args...)...)
+		require.ErrorIs(t, err, members.Rule("levels"), args)
+	}
+	for _, args := range [][]string{{"--serve-below", "isolated"}, {"--level", "isolated", "--serve-below", "normal"}} {
+		_, err = b.run(shared+"\n", append([]string{"levels", one}, args...)...)
+		require.ErrorIs(t, err, members.Rule("serve_below"), args)
+	}
+}
+
 func TestMembers_BelievesTheInstallationNothing(t *testing.T) {
 	b := open(t)
 	one, fingerprint := b.join()
@@ -265,7 +296,7 @@ func TestMembers_AFailedWriteKeepsWhatWasSeen(t *testing.T) {
 
 func TestMembers_Usage(t *testing.T) {
 	b := open(t)
-	for _, args := range [][]string{nil, {"none"}, {"confirm"}, {"confirm", "a", "b"}, {"list", "a"}, {"administrators"}, {"drain", "a", "--no-vote"},
+	for _, args := range [][]string{nil, {"none"}, {"confirm"}, {"confirm", "a", "b"}, {"list", "a"}, {"administrators"}, {"drain", "a", "--no-vote"}, {"levels"}, {"levels", "a", "--tag", "b=c"},
 		{"round", "--none"}, {"gone", "a", "--old-is-destroyed", "b"}} {
 		_, err := b.run("", args...)
 		require.ErrorIs(t, err, errUsage, "%v", args)

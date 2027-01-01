@@ -140,7 +140,7 @@ func (h *Handlers) createSet(w http.ResponseWriter, r *http.Request) error {
 			return httpx.Invalid("adapter")
 		}
 		if in.Level == "" {
-			in.Level = at.DefaultLevel
+			in.Level = domain.LevelNormal
 		}
 		made, err := h.Store.CreateSet(r.Context(), domain.Set{ID: ids.New("set"), Owner: owner, Kind: in.Kind, Adapter: in.Adapter,
 			Scenario: in.Scenario, Level: in.Level, Limits: in.Limits, Inputs: in.Inputs, Place: at.ID}, key, hash)

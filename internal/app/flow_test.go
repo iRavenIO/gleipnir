@@ -54,7 +54,7 @@ func (f *flows) follow() (stop func()) {
 	at, offered, err := openPlace("fake")
 	require.NoError(t, err)
 	require.Equal(t, []string{"stand-in"}, offered)
-	row := store.Place{Kind: "fake", Name: "fake", DefaultLevel: "normal", Adapters: offered}
+	row := store.Place{Kind: "fake", Name: "fake", Adapters: offered}
 	require.NoError(t, f.store.EnsurePlace(t.Context(), row))
 	ctx, cancel := context.WithCancel(context.Background())
 	var work sync.WaitGroup

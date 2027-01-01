@@ -18,6 +18,8 @@ const KindCluster = "cluster"
 // Member is a row of gleipnir_members, for people to see. Only the signed changes say whether a cluster is confirmed.
 type Member struct {
 	members.Entry
+	// ServeBelowBy is who set ServeBelow.
+	ServeBelowBy     string
 	Kind             string
 	Measured, Stated []string
 	Protocol         int64
@@ -62,23 +64,23 @@ func (s *Store) Join(ctx context.Context, word string, m Member, keyHash string)
 
 func (s *Store) members(ctx context.Context, sql string, args ...any) ([]Member, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, kind, state, address, vote, public_key, core_pin, tags_measured, tags_stated, tags_granted," +
-		" protocol, version, last_call, created_at, free, round, term, list_version, log_head, checked, alarm, alarm_at FROM gleipnir_members" + sql, Args: args})
+		" protocol, version, last_call, created_at, free, round, term, list_version, log_head, checked, alarm, alarm_at, levels, serve_below, COALESCE(serve_below_by, '') FROM gleipnir_members" + sql, Args: args})
 	if err != nil {
 		return nil, err
 	}
 	var out []Member
 	for rows.Next() {
 		var m Member
-		var state, pin, measured, stated, granted string
+		var state, pin, measured, stated, granted, levels string
 		var vote int64
 		if err := rows.Scan(&m.ID, &m.Kind, &state, &m.Address, &vote, &m.PublicKey, &pin, &measured, &stated, &granted,
 			&m.Protocol, &m.Version, &m.LastCall, &m.CreatedAt,
-			&m.Free, &m.Round, &m.Term, &m.ListVersion, &m.LogHead, &m.Checked, &m.Alarm, &m.AlarmAt); err != nil {
+			&m.Free, &m.Round, &m.Term, &m.ListVersion, &m.LogHead, &m.Checked, &m.Alarm, &m.AlarmAt, &levels, &m.ServeBelow, &m.ServeBelowBy); err != nil {
 			return nil, err
 		}
 		m.State, m.Vote = members.State(state), vote == 1
 		if err := errors.Join(json.Unmarshal([]byte(pin), &m.CorePin), json.Unmarshal([]byte(measured), &m.Measured),
-			json.Unmarshal([]byte(stated), &m.Stated), json.Unmarshal([]byte(granted), &m.Tags)); err != nil {
+			json.Unmarshal([]byte(stated), &m.Stated), json.Unmarshal([]byte(granted), &m.Tags), json.Unmarshal([]byte(levels), &m.Levels)); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -89,6 +91,14 @@ func (s *Store) members(ctx context.Context, sql string, args ...any) ([]Member,
 // Members lists all members, the oldest first.
 func (s *Store) Members(ctx context.Context) ([]Member, error) {
 	return s.members(ctx, " WHERE tenant_id = ? ORDER BY created_at, id", s.Tenant)
+}
+
+// ServeBelowBy gives the administrator who let a member serve runs at a lower level, or nothing.
+func (s *Store) ServeBelowBy(ctx context.Context, id string) (string, error) {
+	var by string
+	err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COALESCE(serve_below_by, '') FROM gleipnir_members WHERE tenant_id = ? AND id = ?",
+		Args: []any{s.Tenant, id}}, &by)
+	return by, err
 }
 
 // MemberByKey finds the member that has the key with this hash, or nil.
@@ -161,13 +171,18 @@ func (s *Store) AddChange(ctx context.Context, c members.Signed, by string, l me
 		if err != nil {
 			return false, err
 		}
+		levels, err := json.Marshal(e.Offers())
+		if err != nil {
+			return false, err
+		}
 		vote := 0
 		if e.Vote {
 			vote = 1
 		}
-		stmts = append(stmts, rq.Stmt{SQL: "UPDATE gleipnir_members SET state = ?, address = ?, vote = ?, tags_granted = ?, updated_at = ?" +
+		stmts = append(stmts, rq.Stmt{SQL: "UPDATE gleipnir_members SET state = ?, address = ?, vote = ?, tags_granted = ?, levels = ?, updated_at = ?," +
+			" serve_below_by = CASE WHEN ? = '' THEN NULL WHEN serve_below = ? THEN serve_below_by ELSE ? END, serve_below = ?" +
 			" WHERE tenant_id = ? AND id = ?" + newest,
-			Args: []any{string(e.State), e.Address, vote, string(tags), now, s.Tenant, e.ID, s.Tenant, c.Signature}})
+			Args: []any{string(e.State), e.Address, vote, string(tags), string(levels), now, e.ServeBelow, e.ServeBelow, by, e.ServeBelow, s.Tenant, e.ID, s.Tenant, c.Signature}})
 	}
 	if _, err := s.DB.Exec(ctx, stmts...); err != nil {
 		return false, err

@@ -47,8 +47,16 @@ type member struct {
 	LogHead     *int64          `json:"log_head"`
 	Check       json.RawMessage `json:"check"`
 	Alarm       *string         `json:"alarm"`
-	AlarmAt     *string         `json:"alarm_at"`
+	// What runs get here. Note says it in words where a run may get less than it asks for.
+	Levels       []string `json:"levels"`
+	ServeBelow   string   `json:"serve_below"`
+	ServeBelowBy *string  `json:"serve_below_by"`
+	Note         string   `json:"note,omitempty"`
+	AlarmAt      *string  `json:"alarm_at"`
 }
+
+// servedBelow is what everybody must see who looks at a place that serves runs at a lower level.
+const servedBelow = "Runs that ask for a machine of their own share the node's kernel here."
 
 type membership struct {
 	Version int64            `json:"version"`
@@ -88,7 +96,10 @@ func (h *Handlers) listMembers(w http.ResponseWriter, r *http.Request) error {
 		v := member{ID: m.ID, Kind: m.Kind, State: m.State, Address: m.Address, Vote: m.Vote, PublicKey: m.PublicKey, CorePin: m.CorePin,
 			Tags: tags{m.Measured, m.Stated, m.Tags}, Protocol: m.Protocol, Version: m.Version, CreatedAt: moment(m.CreatedAt),
 			LastCall: momentOr(m.LastCall), Free: m.Free, Round: m.Round, Term: m.Term, ListVersion: m.ListVersion, LogHead: m.LogHead,
-			Alarm: m.Alarm, AlarmAt: momentOr(m.AlarmAt)}
+			Alarm: m.Alarm, AlarmAt: momentOr(m.AlarmAt), Levels: m.Levels, ServeBelow: m.ServeBelow}
+		if m.ServeBelow != "" {
+			v.ServeBelowBy, v.Note = &m.ServeBelowBy, servedBelow
+		}
 		if m.Checked != nil {
 			v.Check = json.RawMessage(*m.Checked)
 		}

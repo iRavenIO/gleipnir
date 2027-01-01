@@ -11,6 +11,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/odin/pkg/credential"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
@@ -66,14 +67,15 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return fault(err)
 		}
-		if in.Level == "" {
-			in.Level = at.DefaultLevel
+		level, err := h.level(r, in, at.Offer)
+		if err != nil {
+			return err
 		}
 		var bound []string
 		if in.Place != "" {
 			bound = []string{at.ID}
 		}
-		made, err := h.Store.Create(r.Context(), domain.Run{ID: ids.New("run"), Owner: owner, Kind: in.Kind, Level: in.Level, Image: in.Image,
+		made, err := h.Store.Create(r.Context(), domain.Run{ID: ids.New("run"), Owner: owner, Kind: in.Kind, GivenLevel: level, Image: in.Image,
 			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound}, key, hash)
 		if err != nil {
 			return fault(err)
@@ -82,6 +84,22 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.Header().Set("Location", "/gleipnir/v1/runs/"+first.ID)
 	return httpx.JSON(w, http.StatusCreated, show(*first))
+}
+
+// level gives a new run the level that it asks for, or that of the settings.
+func (h *Handlers) level(r *http.Request, in domain.Request, at domain.Offer) (domain.GivenLevel, error) {
+	asked := in.Level
+	if asked == "" {
+		asked = h.Settings.Text(DefaultLevel)
+	}
+	if !domain.MayAsk(h.Settings.Map(RunLevels), credential.From(r.Context()).Groups, asked) {
+		return domain.GivenLevel{}, errs.New("level_not_allowed", map[string]any{"level": asked})
+	}
+	given, ok := at.Give(asked, in.LevelExact)
+	if !ok {
+		return given, errs.New("level_unavailable", map[string]any{"level": asked})
+	}
+	return given, nil
 }
 
 // own finds the run of the address, if it is the caller's.
@@ -198,7 +216,7 @@ func (h *Handlers) events(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := []event{}
 	for _, e := range list {
-		out = append(out, event{Position: e.Position, At: moment(e.At), Type: e.Type, State: e.State, Cause: e.Cause, Stream: e.Stream, Data: e.Data, Bytes: e.Bytes})
+		out = append(out, event{Position: e.Position, At: moment(e.At), Type: e.Type, State: e.State, Cause: e.Cause, Stream: e.Stream, Data: e.Data, Bytes: e.Bytes, givenLevel: showLevel(e.Given)})
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	return httpx.JSON(w, http.StatusOK, map[string]any{"events": out})

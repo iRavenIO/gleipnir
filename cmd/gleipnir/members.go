@@ -34,6 +34,9 @@ const membersUsage = `usage: gleipnir members <what>
              [--tag key=value] [--no-vote]
   drain <id>                 the member finishes its runs and gets no new one
   resume <id>                the member gets runs again
+  levels <id> [--level normal] [--level isolated] [--serve-below normal]
+                             says which levels the member offers from now on, and whether a run that asks for a
+                             machine of its own may run in an ordinary pod where the member has none
   gone <id>                  the member is refused from now on, for ever
   round                      begins a new round for the member that stands
   administrators <key> ...   names the public keys that may sign from now on
@@ -46,7 +49,10 @@ GLEIPNIR_TRUST_FILE  the file with the keys that was made at the install
 GLEIPNIR_KEY_FILE    the key of the administrator; beside it, in <file>.seen, stands the newest list that was seen here
 `
 
-const destroyed = "the old cluster is destroyed"
+const (
+	destroyed = "the old cluster is destroyed"
+	shared    = "runs share the kernel"
+)
 
 var errUsage = errors.New("usage")
 
@@ -76,6 +82,9 @@ func (a *administrator) run(ctx context.Context, args []string) error {
 		f.BoolVar(&o.noVote, "no-vote", false, "")
 		f.BoolVar(&o.destroyed, "old-is-destroyed", false, "")
 		f.Func("tag", "", func(t string) error { o.tags = append(o.tags, t); return nil })
+	case "levels":
+		f.Func("level", "", func(l string) error { o.levels = append(o.levels, l); return nil })
+		f.StringVar(&o.serveBelow, "serve-below", "", "")
 	case "gone", "round":
 		f.BoolVar(&o.destroyed, "old-is-destroyed", false, "")
 	}
@@ -88,7 +97,7 @@ func (a *administrator) run(ctx context.Context, args []string) error {
 	if f.Parse(args[names:]) != nil || f.NArg() > 0 {
 		return errUsage
 	}
-	want := map[string]int{"key": 1, "list": 0, "word": 0, "confirm": 1, "drain": 1, "resume": 1, "gone": 1, "round": 0}
+	want := map[string]int{"key": 1, "list": 0, "word": 0, "confirm": 1, "drain": 1, "resume": 1, "levels": 1, "gone": 1, "round": 0}
 	if n, known := want[what]; what != "administrators" && (!known || n != names) || what == "administrators" && names == 0 {
 		return errUsage
 	}
@@ -104,8 +113,9 @@ func (a *administrator) run(ctx context.Context, args []string) error {
 type options struct {
 	names                          []string
 	fingerprint, replaces, address string
+	serveBelow                     string
 	noVote, destroyed              bool
-	tags                           []string
+	tags, levels                   []string
 }
 
 func (a *administrator) makeKey(file string) error {
@@ -237,6 +247,19 @@ func (a *administrator) change(ctx context.Context, what string, o options) erro
 			return err
 		}
 		e.State = map[string]members.State{"drain": members.Draining, "resume": members.Active}[what]
+		c.Members = append(c.Members, e)
+	case "levels":
+		id = o.names[0]
+		e, err := standing(list, id)
+		if err != nil {
+			return err
+		}
+		if o.serveBelow != "" && e.ServeBelow == "" {
+			if err := a.typed("Runs that ask for a machine of their own will share the kernel of a node with others at this member, unless they refuse that.", shared); err != nil {
+				return err
+			}
+		}
+		e.Levels, e.ServeBelow = o.levels, o.serveBelow
 		c.Members = append(c.Members, e)
 	case "round":
 		if list.Voter == "" {
@@ -381,6 +404,10 @@ func (a *administrator) show(rows []row, l members.List) error {
 			state = string(e.State)
 			if e.Vote {
 				note = ", has the vote"
+			}
+			note += ", offers " + strings.Join(e.Offers(), " and ")
+			if e.ServeBelow != "" {
+				note += ", serves isolated runs at " + e.ServeBelow
 			}
 		} else if m.Kind == "cluster" && m.State != members.Pending {
 			state, note = "not signed", ", though the installation says "+string(m.State)

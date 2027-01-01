@@ -33,6 +33,21 @@ const (
 	hi   = `{"kind":"command","level":"normal","image":"standard","command":["sh","-c","echo hi"],"limits":{"time_seconds":60}}`
 )
 
+// says holds the settings of a test.
+type says struct {
+	level  string
+	levels map[string]string
+}
+
+func (s *says) Text(string) string {
+	if s.level == "" {
+		return domain.LevelNormal
+	}
+	return s.level
+}
+
+func (s *says) Map(string) map[string]string { return s.levels }
+
 type bench struct {
 	t      *testing.T
 	store  *store.Store
@@ -43,6 +58,7 @@ type bench struct {
 	url    string
 	// handlers can be changed before the first call.
 	handlers *Handlers
+	says     says
 	// acts is the user that a key names in the call.
 	acts string
 }
@@ -56,7 +72,7 @@ func open(t *testing.T) *bench {
 	b.store = &store.Store{DB: db, Tenant: b.issuer.Tenant, Clock: clk}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "gleipnir", Cache: c, Clock: clk}, BaseURL: b.issuer.Base,
 		InstallState: func(context.Context) (string, error) { return install.Installed, nil }, Verifier: b.issuer.Verifier()})
-	b.handlers = &Handlers{Store: b.store, Files: b.files}
+	b.handlers = &Handlers{Store: b.store, Files: b.files, Settings: &b.says}
 	b.handlers.Routes(rt)
 	web := httptest.NewServer(rt.Public())
 	t.Cleanup(web.Close)
@@ -66,7 +82,7 @@ func open(t *testing.T) *bench {
 
 func (b *bench) place() {
 	b.t.Helper()
-	require.NoError(b.t, b.store.EnsurePlace(b.t.Context(), store.Place{Kind: "test", Name: "test", DefaultLevel: "normal"}))
+	require.NoError(b.t, b.store.EnsurePlace(b.t.Context(), store.Place{Kind: "test", Name: "test"}))
 }
 
 func (b *bench) admin() string { return b.issuer.Token(b.t, map[string]any{"role": "admin"}) }
@@ -129,7 +145,7 @@ func TestCreate(t *testing.T) {
 	require.Len(t, list["runs"], 2)
 
 	for field, body := range map[string]string{
-		"kind": strings.Replace(hi, `"command","l`, `"agent","l`, 1), "level": strings.Replace(hi, "normal", "isolated", 1),
+		"kind": strings.Replace(hi, `"command","l`, `"agent","l`, 1), "level": strings.Replace(hi, "normal", "other", 1),
 		"image": strings.Replace(hi, "standard", "other", 1), "privileged": strings.Replace(hi, "{", `{"privileged":true,`, 1),
 		"limits.time_seconds": strings.Replace(hi, "60", "0", 1), "place": strings.Replace(hi, "{", `{"place":"plc_no",`, 1),
 	} {

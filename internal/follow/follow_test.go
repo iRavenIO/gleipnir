@@ -137,12 +137,12 @@ func open(t *testing.T) *bench {
 	t.Helper()
 	db, server := rqtest.Open(t)
 	b := &bench{t: t, server: server, files: &filestest.Store{}, place: &stand{starts: map[string]int{}, free: make(chan struct{})}, store: &store.Store{DB: db, Tenant: "tnt_a", Clock: clock.System{}}}
-	require.NoError(t, b.store.EnsurePlace(t.Context(), store.Place{Kind: "test", Name: "test", DefaultLevel: "normal"}))
+	require.NoError(t, b.store.EnsurePlace(t.Context(), store.Place{Kind: "test", Name: "test"}))
 	return b
 }
 
 func (b *bench) member(id string) *Member {
-	return &Member{Copy: id, Store: b.store, Place: b.place, Files: b.files, Row: store.Place{Kind: "test", Name: "test", DefaultLevel: "normal"}, AtOnce: 4,
+	return &Member{Copy: id, Store: b.store, Place: b.place, Files: b.files, Row: store.Place{Kind: "test", Name: "test"}, AtOnce: 4,
 		Every: 5 * time.Millisecond, Lost: time.Minute, Patience: time.Minute, InputsIn: time.Hour, OutputIn: time.Hour, ResultIn: time.Hour}
 }
 

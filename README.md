@@ -48,6 +48,19 @@ Optional: `ODIN_HTTP_ADDR` (`:8080`), `ODIN_INTERNAL_ADDR` (`:8081`: `/healthz`,
 
 The routes are in [`openapi.yaml`](openapi.yaml). A user with the role `admin` or `owner` may call them, and so may a key with the scopes `gleipnir.run.create`, `.read` and `.control`; a key that acts for a user needs that role of the user too. Each reaches only their own runs. The runs of a key that acts for nobody belong to the key.
 
+## The level of a run
+
+| `level` | The box |
+|---|---|
+| `normal` | An ordinary pod, which shares the kernel of its node |
+| `isolated` | A pod in a small machine of its own |
+
+- A run names its level, or gets that of the setting `gleipnir.level.default`, which begins as `normal`. A change of the setting changes no run that is there.
+- A member offers the levels that an administrator signed for it. No level offered: `409 level_unavailable`.
+- With `gleipnir members levels <id> --serve-below normal` an administrator lets one member run `isolated` requests in an ordinary pod. The run then shows `level: normal`, `level_asked: isolated` and `level_lowered_by`, also in its first event, and the list of members says it. A run with `level_exact: true` is refused instead.
+- The setting `gleipnir.run.levels` says who may ask for which level: the id of a group, or `*` for everybody, and its levels with commas between them. While it is empty everybody may ask for both. Once it names anything, who is in none of its groups may ask for what `*` says, and without `*` for nothing: `403 level_not_allowed`. A key that acts for nobody is in no group.
+- The level `isolated` was not tried on a cluster yet, so no member should offer it.
+
 ## A folder in, the changes out
 
 ```sh
