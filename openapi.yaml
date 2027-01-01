@@ -8,6 +8,7 @@ info:
 paths:
   /gleipnir/v1/runs:
     post:
+      operationId: createRun
       summary: Create a run (gleipnir.run.create)
       description: The same Idempotency-Key with the same request gives the first run and starts nothing. With another request it is refused with 409.
       parameters:
@@ -27,6 +28,7 @@ paths:
               schema: { $ref: "#/components/schemas/Run" }
         "default": { $ref: "#/components/responses/Error" }
     get:
+      operationId: listRuns
       summary: The caller's own runs, the newest first (gleipnir.run.read)
       parameters:
         - { name: cursor, in: query, required: false, schema: { type: string } }
@@ -46,6 +48,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/runs/{id}:
     get:
+      operationId: getRun
       summary: One run (gleipnir.run.read)
       parameters:
         - { $ref: "#/components/parameters/Id" }
@@ -58,6 +61,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/runs/{id}/stop:
     post:
+      operationId: stopRun
       summary: Stop a run and everything it started (gleipnir.run.control)
       description: A run in the queue ends at once. Another one ends soon after; read the run to see it. A repeat, or a run that has ended, changes nothing.
       parameters:
@@ -71,6 +75,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/runs/{id}/events:
     get:
+      operationId: listRunEvents
       summary: What happened in a run, in order (gleipnir.run.read)
       description: "Ask again with the last position until a state event says completed, failed or interrupted. Nothing follows that event. A page can hold fewer events than the limit although more are there, because it holds about 8 MiB at most. The output lies in the object store: while that cannot be reached, a page that would hold output answers 503 store_unavailable."
       parameters:
@@ -94,6 +99,7 @@ paths:
       - { $ref: "#/components/parameters/Id" }
       - { name: input, in: path, required: true, schema: { type: string, enum: [workspace] } }
     get:
+      operationId: getRunInput
       summary: How much of an input is there (gleipnir.run.read)
       description: A client that lost its connection asks here where to go on.
       responses:
@@ -104,6 +110,7 @@ paths:
               schema: { $ref: "#/components/schemas/InputStatus" }
         "default": { $ref: "#/components/responses/Error" }
     put:
+      operationId: putRunInput
       summary: Send an input that the create declared, whole or in parts (gleipnir.run.create)
       description: "A part begins where the last one ended; another position is refused with 409 wrong_position, which says how many bytes are there. The same part again changes nothing. The workspace is a tar archive that is not compressed. It is unpacked when the run starts, and a run whose archive breaks a rule fails; the cause names the rule: path_outside, path_absolute, path_form, path_twice, link_outside, hard_link, device, too_large (2 GiB of files), too_many or unreadable. A run fails when no part came for 5 minutes, or when the input is not whole after an hour."
       parameters:
@@ -122,6 +129,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/sets:
     post:
+      operationId: createSet
       summary: Create a set, the runs of a folder with a workflow (gleipnir.run.create)
       description: "The same Idempotency-Key with the same request gives the first set and starts nothing. Send the folder to the set after this. When it is whole, the adapter makes the plan in a run of its own, and each line of the plan becomes a run on a fresh copy of the folder, at most two at once. The limits are those of each run. A line that was interrupted is not run again. When every line has ended, also when some failed, the adapter makes the report in one more run, which finds what each line gave under lines/<name>/. The folder that was sent may have nothing with the name lines at its top: the set fails with the rule name_taken before any line runs. A set fails when its plan fails or breaks a rule, when a line fails, or when the report fails; the cause says which. A named output of a run of a set is at most 64 MiB. The files of a set and of all its runs are kept until 30 days after the end of the set."
       parameters:
@@ -142,6 +150,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/sets/{id}:
     get:
+      operationId: getSet
       summary: One set and its lines (gleipnir.run.read)
       parameters:
         - { $ref: "#/components/parameters/Id" }
@@ -154,6 +163,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/sets/{id}/report:
     get:
+      operationId: getSetReport
       summary: The report of a set, as the adapter wrote it (gleipnir.run.read)
       description: "It is there when `report` of the set is not null, also when lines failed, but not when the run of the report failed or was stopped. Before that, and without a report, the answer is not_found; after 30 days it is result_removed."
       parameters:
@@ -166,6 +176,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/sets/{id}/stop:
     post:
+      operationId: stopSet
       summary: Stop a set and every run of it (gleipnir.run.control)
       description: It ends soon after; read the set to see it. A repeat, or a set that has ended, changes nothing.
       parameters:
@@ -182,6 +193,7 @@ paths:
       - { $ref: "#/components/parameters/Id" }
       - { name: input, in: path, required: true, schema: { type: string, enum: [workspace] } }
     get:
+      operationId: getSetInput
       summary: How much of the folder of a set is there (gleipnir.run.read)
       responses:
         "200":
@@ -191,6 +203,7 @@ paths:
               schema: { $ref: "#/components/schemas/InputStatus" }
         "default": { $ref: "#/components/responses/Error" }
     put:
+      operationId: putSetInput
       summary: Send the folder of a set, whole or in parts (gleipnir.run.create)
       description: The rules are those of the inputs of a run.
       parameters:
@@ -209,6 +222,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/runs/{id}/result:
     get:
+      operationId: getRunResult
       summary: What came out of a run that has ended (gleipnir.run.read)
       description: Before the end it answers 409 run_not_ended, and 30 days after it 410 result_removed. Output beyond the first MiB is removed then too, and a gap stands in its place.
       parameters:
@@ -222,6 +236,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/runs/{id}/result/{path}:
     get:
+      operationId: getRunResultFile
       summary: The bytes of the patch or of a named output (gleipnir.run.read)
       parameters:
         - { $ref: "#/components/parameters/Id" }
@@ -234,6 +249,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/members:
     get:
+      operationId: listMembers
       summary: The members, and the signed changes that made them (gleipnir.place.manage)
       description: "The rows are for people to see. Who must know whether a cluster is confirmed checks the changes, from the keys that were set at the install."
       responses:
@@ -244,6 +260,7 @@ paths:
               schema: { $ref: "#/components/schemas/Members" }
         "default": { $ref: "#/components/responses/Error" }
     patch:
+      operationId: changeMembers
       summary: Take a signed change that names no member (gleipnir.place.manage)
       description: "The command `gleipnir members` makes and signs a change on the machine of an administrator. This is for a change of the keys that may sign."
       requestBody:
@@ -260,6 +277,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/members/{id}:
     patch:
+      operationId: changeMember
       summary: Take a signed change of a member (gleipnir.place.manage)
       description: "Confirms a member that joined, lets one take the place of another, drains one, sets one to gone, or begins a new round. The change is refused with change_not_signed without the signature of a known administrator, with change_too_late when the members have changed since, also when it is sent again, with one_member_only when another cluster stands, and with change_refused and the name of the rule otherwise."
       parameters:
@@ -278,6 +296,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/members/words:
     post:
+      operationId: createMemberWord
       summary: Make a word with which one cluster can join (gleipnir.place.manage)
       description: "It is good once and for an hour, and is not shown again."
       responses:
@@ -289,6 +308,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/join:
     post:
+      operationId: joinAsMember
       summary: For a controller, use up a word and become a pending member
       description: "It needs no credential but the word. The controller computes the fingerprint itself and stops when it is another one. An administrator compares the two before the member is confirmed."
       requestBody:
@@ -305,6 +325,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/call:
     post:
+      operationId: fetchMemberChanges
       summary: For a controller, fetch the signed changes that it does not have
       description: "Only a confirmed member gets an answer; a pending one and one that is gone get member_not_confirmed. The changes are those that administrators signed, byte for byte, and the member checks them itself, from the keys in its word."
       parameters:
@@ -323,6 +344,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/members/{id}/runs:
     get:
+      operationId: listMemberRuns
       summary: The runs that a member has or had, the newest number first (gleipnir.place.manage)
       description: "This is the copy of what the leader told. A member that has stopped calling shows its open runs as cut_off, and after surely_ended_at as lost. The runs that a member of the kind fake had before its `gleipnir follow` was lost are shown the same way. Nobody starts one of them again."
       parameters:
@@ -338,6 +360,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/take:
     post:
+      operationId: takeRuns
       summary: For the leader, take runs in
       description: "Only for a member with a vote; another gets no_vote. A round or term that is not the newest gets not_leader. A term more than 10 above the last one, and one more for every 5 seconds since it called, gets term_too_far. Owners take turns: the next run is one of the owner with the fewest runs on the clusters. A run waits until its folder has come. With open, nothing is taken: the answer is every run that was taken in and has no placement, and every open placement of the round. A leader asks with open when it begins to lead, after every take without an answer, and from time to time: a run may have been taken in though no answer told of it. After log_went_back only a new round helps. After restored the leader sends first what it holds."
       parameters:
@@ -356,6 +379,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/placed:
     post:
+      operationId: reportPlacements
       summary: For the leader, tell which member has a run, or that a placement ended or was lost
       description: "Only for a member with a vote; another gets no_vote. A round or term that is not the newest gets not_leader. A term more than 10 above the last one, and one more for every 5 seconds since it called, gets term_too_far. The same words again change nothing. A number that is held for another run, or another number of this round for the same run, gets log_went_back, and the round is closed for placing."
       parameters:
@@ -374,6 +398,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/went_back:
     post:
+      operationId: reportWentBack
       summary: For the leader, tell that its own log is behind the copy here
       description: "Only for a member with a vote; another gets no_vote. A round or term that is not the newest gets not_leader. A term more than 10 above the last one, and one more for every 5 seconds since it called, gets term_too_far. Until a new round nothing is taken in or placed."
       parameters:
@@ -392,6 +417,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/restored:
     post:
+      operationId: reportRestored
       summary: For the leader, tell what the clusters hold, after a call was answered with restored
       description: "Only for a member with a vote; another gets no_vote. A round or term that is not the newest gets not_leader. A term more than 10 above the last one, and one more for every 5 seconds since it called, gets term_too_far. A run that this database knows as not finished, and that the log knows as ended or cannot know, ends as interrupted. When nothing was put back this changes nothing."
       parameters:
@@ -410,6 +436,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/runs/{id}/{number}/needs:
     get:
+      operationId: getPlacedRunNeeds
       summary: For the member that has the run, fetch what it needs
       description: "It may be asked again until started is called. The run must be made within ten minutes of the last answer. Keys are not part of it yet."
       parameters:
@@ -425,6 +452,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}:
     get:
+      operationId: getPlacedRunWorkspace
       summary: For the member that has the run, one piece of the folder
       description: "After the needs were fetched, and until the run has ended."
       parameters:
@@ -440,6 +468,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/runs/{id}/{number}/started:
     post:
+      operationId: reportRunStarted
       summary: For the member that has the run, tell that the run was made
       description: "From then on nobody gets its needs. A repeat changes nothing."
       parameters:
