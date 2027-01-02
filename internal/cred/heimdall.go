@@ -58,6 +58,12 @@ func (h *Heimdall) call(ctx context.Context, method, path string, body, into any
 	if len(key) == 0 {
 		return ErrNoKey
 	}
+	return h.as(ctx, string(key), method, path, body, into)
+}
+
+// as makes a call with a credential.
+func (h *Heimdall) as(ctx context.Context, bearer, method, path string, body, into any) error {
+	var err error
 	var data []byte
 	if body != nil {
 		if data, err = json.Marshal(body); err != nil {
@@ -68,7 +74,7 @@ func (h *Heimdall) call(ctx context.Context, method, path string, body, into any
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+string(key))
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -104,13 +110,27 @@ func (h *Heimdall) call(ctx context.Context, method, path string, body, into any
 
 // For makes a credential for a run. subject is the token of its user, or the credential that the run has.
 func (h *Heimdall) For(ctx context.Context, run, subject string, scopes []string) (Credential, error) {
+	return made(func(got *answered) error {
+		return h.call(ctx, http.MethodPost, "", map[string]any{"run": run, "scopes": scopes, "minutes": minutes, "subject_token": subject}, got)
+	})
+}
+
+// Child makes a credential for a run that a run starts. parent is the credential of that run, which has to last longer.
+func (h *Heimdall) Child(ctx context.Context, run, parent string, scopes []string, minutes int) (Credential, error) {
+	return made(func(got *answered) error {
+		return h.as(ctx, parent, http.MethodPost, "", map[string]any{"run": run, "scopes": scopes, "minutes": minutes}, got)
+	})
+}
+
+type answered struct {
+	Token   string `json:"token"`
+	Seconds int    `json:"expires_in"`
+}
+
+func made(call func(*answered) error) (Credential, error) {
 	asked := time.Now()
-	var got struct {
-		Token   string   `json:"token"`
-		Scopes  []string `json:"scopes"`
-		Seconds int      `json:"expires_in"`
-	}
-	err := h.call(ctx, http.MethodPost, "", map[string]any{"run": run, "scopes": scopes, "minutes": minutes, "subject_token": subject}, &got)
+	var got answered
+	err := call(&got)
 	if err == nil && (got.Token == "" || got.Seconds <= 0) {
 		err = ErrAway
 	}

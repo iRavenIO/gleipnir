@@ -13,8 +13,8 @@ import (
 // Credential gives the sealed credential of a run, and an empty one if it has none.
 func (s *Store) Credential(ctx context.Context, run string) (c domain.SealedCredential, err error) {
 	var scopes string
-	err = s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT credential, credential_ends_at, scopes FROM gleipnir_runs" +
-		" WHERE tenant_id = ? AND id = ? AND credential IS NOT NULL", Args: []any{s.Tenant, run}}, &c.Sealed, &c.Ends, &scopes)
+	err = s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT credential, credential_ends_at, scopes, COALESCE(parent, '') FROM gleipnir_runs" +
+		" WHERE tenant_id = ? AND id = ? AND credential IS NOT NULL", Args: []any{s.Tenant, run}}, &c.Sealed, &c.Ends, &scopes, &c.Parent)
 	if errs.Is(err, "not_found") {
 		return domain.SealedCredential{}, nil
 	}
@@ -38,9 +38,10 @@ func (s *Store) DropCredential(ctx context.Context, run string) error {
 	return err
 }
 
-// Ending lists the runs whose program has not begun and whose credential ends before a time, but has not ended yet.
+// Ending lists the runs whose program has not begun and whose credential ends before a time, but has not ended yet. One that a run started
+// is not among them: its credential ends with that of its parent.
 func (s *Store) Ending(ctx context.Context, before time.Time, limit int) ([]string, error) {
-	return s.withCredential(ctx, " AND state IN ('queued', 'preparing', 'waiting', 'starting') AND credential_ends_at BETWEEN ? AND ?", limit,
+	return s.withCredential(ctx, " AND parent IS NULL AND state IN ('queued', 'preparing', 'waiting', 'starting') AND credential_ends_at BETWEEN ? AND ?", limit,
 		s.now(), before.UnixMilli())
 }
 

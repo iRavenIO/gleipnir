@@ -18,8 +18,14 @@ func TestWider(t *testing.T) {
 		{LevelIsolated, LevelNormal, 30, "level"},
 		{LevelNormal, LevelNormal, 31, "limits.time_seconds"},
 	} {
-		require.Equal(t, c.want, Run{GivenLevel: GivenLevel{Level: c.parent}}.Wider(c.child, c.seconds, 30), c)
+		require.Equal(t, c.want, Run{GivenLevel: GivenLevel{Level: c.parent}}.Wider(c.child, c.seconds, 30, nil), c)
 	}
+	r := Run{GivenLevel: GivenLevel{Level: LevelNormal}, Scopes: []string{"huginn.call", "muninn.space:spc_1"}}
+	for scope, want := range map[string]string{"huginn.call": "", "huginn.call:mdl_1": "", "muninn.space:spc_1": "", "muninn.space": "scopes",
+		"muninn.space:spc_2": "scopes", "huginn": "scopes", "muninn.user": "scopes"} {
+		require.Equal(t, want, r.Wider(LevelNormal, 1, 30, []string{"huginn.call", scope}), scope)
+	}
+	require.Equal(t, "scopes", Run{}.Wider(LevelNormal, 1, 30, []string{"huginn.call"}))
 }
 
 func TestLeft_CountsFromTheCommand(t *testing.T) {

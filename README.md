@@ -55,7 +55,7 @@ The routes are in [`openapi.yaml`](openapi.yaml). A user with the role `admin` o
 A program in a run can create runs at the same address, with the credential of its run. Such a run is started with the scope `gleipnir.run.create`; see [below](#a-run-that-reaches-the-installation).
 
 - The new run is a child: it shows `parent`, and it has the owner of its parent. `GET /gleipnir/v1/runs?parent={id}` lists the children of a run.
-- A child has never more than its parent. Its level is not lower, and its time limit is at most what the parent has left. Otherwise `403 wider_than_parent` names the field. Without a level it asks for that of its parent.
+- A child has never more than its parent. Its level is not lower, its time limit is at most what the parent has left, and its scopes are among those of the parent. Otherwise `403 wider_than_parent` names the field. Without a level it asks for that of its parent.
 - A child starts no run: `409 run_depth`.
 - When a run ends, for any cause, its children are stopped. A stop of a run stops its children first.
 - With its credential a run reaches itself and its children, and no other run of its owner. Its idempotency keys are its own.
@@ -84,8 +84,9 @@ A program that starts runs by itself, such as a scheduler, can give a create an 
 A program in a closed box can use the models, the files and the other products of the installation it runs for. It never holds the credential for that: the gateway of its run adds it on the way.
 
 - The create names what the program may do: `"scopes": ["huginn.call", "muninn.user"]`. The run acts for the user who starts it, and gets no scope that this user does not have. Without `scopes` a run has no credential.
-- It needs a cluster and the token of a user. A key, or a run that starts a run, gets `403 scopes_refused`.
+- It needs a cluster and the token of a user. A key gets `403 scopes_refused`.
 - The time limit is at most 3,300 seconds, and that is the default of such a run. A credential holds for an hour, and is not renewed while the program runs.
+- A run that gives scopes to the runs it starts has the scope `heimdall.run.issue` itself, beside `gleipnir.run.create`. The credential of such a child ends with that of its parent and is never renewed.
 - Gleipnir keeps the credential sealed, renews it while the run waits, gives it only to the cluster that has the run, and only until the program runs. When the run has ended, it ends the credential within a minute.
 
 An administrator sets two settings:
