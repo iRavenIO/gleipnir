@@ -456,6 +456,12 @@ func TestCommand(t *testing.T) {
 
 	t.Run("100 runs and 10 kills", func(t *testing.T) {
 		began := time.Now()
+		rows := func(of string) (n int) {
+			require.NoError(t, i.store.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM " + of}, &n))
+			return n
+		}
+		const patches = "gleipnir_results WHERE number = 0"
+		placed, patched := rows("gleipnir_placements"), rows(patches)
 		runs := i.ask(100, "sh", "-c", "sleep 1; echo done")
 		var killed []string
 		next := 5
@@ -473,11 +479,8 @@ func TestCommand(t *testing.T) {
 		require.Len(t, killed, 10)
 		require.Equal(t, map[string]int{string(domain.Completed): 100}, i.states(runs))
 		seen.once(t, runs)
-		var placed int
-		require.NoError(t, i.store.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM gleipnir_placements"}, &placed))
-		require.Equal(t, 100, placed)
-		require.NoError(t, i.store.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM gleipnir_results WHERE number = 0"}, &placed))
-		require.Equal(t, 100, placed, "each run has its patch")
+		require.Equal(t, 100, rows("gleipnir_placements")-placed)
+		require.Equal(t, 100, rows(patches)-patched, "each run has its patch")
 		// A program that ends while no controller is there leaves the size of its output in the log of its run.
 		whole := 0
 		for _, run := range runs {
