@@ -123,9 +123,11 @@ func (w *Work) make(ctx context.Context, a Assignment) (Assignment, error) {
 		if w.Files == nil {
 			return w.end(ctx, a, End{State: domain.Failed, Cause: "This cluster cannot give a run a credential."})
 		}
-		if in.Spec.Secrets, err = reaches(a.Spec.Installation); err != nil {
+		var rules []baseRule
+		if in.Spec.Secrets, rules, err = reaches(a.Spec.Installation); err != nil {
 			return w.end(ctx, a, End{State: domain.Failed, Cause: err.Error()})
 		}
+		in.Spec.Settings["run.network.allow"] = rules
 	}
 	if w.Files != nil {
 		in.Spec.Results = &baseResults{Changes: true}

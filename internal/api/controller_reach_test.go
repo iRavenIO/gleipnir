@@ -16,6 +16,8 @@ func TestController_ACredentialForTheGateway(t *testing.T) {
 	spec := c.base(id)["spec"].(fields)
 	require.Equal(t, []any{fields{"name": "installation", "use": fields{"hosts": []any{"odin.example.com"}, "header": "authorization",
 		"format": "Bearer {secret}", "variable": "ODIN_TOKEN"}}}, spec["secrets"])
+	require.Equal(t, []any{fields{"id": "installation", "host": "odin.example.com", "maxRequestBytes": float64(1 << 30),
+		"methods": []any{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}}}, spec["settings"].(fields)["run.network.allow"])
 	require.Regexp(t, "^sha384:[0-9a-f]{96}$", spec["requestDigest"])
 	require.EqualValues(t, 55, spec["settings"].(fields)["run.maxMinutes"])
 	require.Equal(t, 1, h.given)
@@ -58,7 +60,7 @@ func TestController_ACredentialThatHasEnded(t *testing.T) {
 func TestController_AnAddressWithoutTLS(t *testing.T) {
 	c, me := openCarrier(t)
 	c.reaches()
-	for address, want := range map[string]string{"http://odin.example.com": "https", "https://10.0.0.1": "by a name"} {
+	for address, want := range map[string]string{"http://odin.example.com": "https", "https://10.0.0.1": "by a name", "https://odin.example.com:8443": "port 443"} {
 		c.handlers.Address = func() string { return address }
 		id := c.ask(me, 1, reaching)[0]
 		c.until("the end", c.in(id, "failed"))

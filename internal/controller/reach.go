@@ -31,8 +31,19 @@ type baseSecretUse struct {
 	Variable string   `json:"variable"`
 }
 
+// baseRule opens one host to a run. A run on a cluster reaches nothing that no rule names.
+type baseRule struct {
+	ID              string   `json:"id"`
+	Host            string   `json:"host"`
+	Methods         []string `json:"methods"`
+	MaxRequestBytes int64    `json:"maxRequestBytes"`
+}
+
+// mostBody is the most that a rule of the base takes.
+const mostBody = 1 << 30
+
 // hostOf gives the name of the installation at which the gateway adds the credential. Without TLS a credential would be readable on
-// the way, and the base knows no address without a name.
+// the way, and the base adds one only at a name and on the port of https.
 func hostOf(address string) (string, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
@@ -41,15 +52,20 @@ func hostOf(address string) (string, error) {
 	if _, err := netip.ParseAddr(u.Hostname()); err == nil {
 		return "", final("The run reaches the installation only by a name.")
 	}
+	if p := u.Port(); p != "" && p != "443" {
+		return "", final("The run reaches the installation only on port 443.")
+	}
 	return u.Hostname(), nil
 }
 
-func reaches(address string) ([]baseSecret, error) {
+// reaches gives the secret of a run at the installation, and the rule that opens the way there.
+func reaches(address string) ([]baseSecret, []baseRule, error) {
 	host, err := hostOf(address)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return []baseSecret{{Name: secretName, Use: baseSecretUse{Hosts: []string{host}, Header: "authorization", Format: bearerForm, Variable: tokenVariable}}}, nil
+	rule := baseRule{ID: secretName, Host: host, Methods: []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}, MaxRequestBytes: mostBody}
+	return []baseSecret{{Name: secretName, Use: baseSecretUse{Hosts: []string{host}, Header: "authorization", Format: bearerForm, Variable: tokenVariable}}}, []baseRule{rule}, nil
 }
 
 // digestOf stands for the request of a run that the controller makes.
