@@ -219,7 +219,12 @@ func TestVor(t *testing.T) {
 	b.count(store.Counted{On: on, Read: 9, Calls: two})
 	b.end(on)
 	require.Error(t, b.recorder.Once(t.Context()), "the folder is not open yet")
-	go teller.Run(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		teller.Run(t.Context())
+	}()
+	t.Cleanup(func() { <-stopped }) // it writes into the folder until then
 	require.Eventually(t, func() bool { return b.recorder.Once(t.Context()) == nil }, 5*time.Second, 10*time.Millisecond)
 	require.Eventually(t, func() bool {
 		return slices.Equal(vor.Actions(), all)
