@@ -21,7 +21,7 @@ import (
 
 var began = time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
 
-func quick(c *raft.Config) {
+func quick(c *config) {
 	c.HeartbeatTimeout, c.ElectionTimeout, c.LeaderLeaseTimeout = 20*time.Millisecond, 20*time.Millisecond, 20*time.Millisecond
 }
 
