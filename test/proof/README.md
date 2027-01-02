@@ -22,6 +22,7 @@ internet. `OUTSIDE` names another.
 2. A `Run` for `sh -c 'true'` ends as `completed`, had one box, and leaves no pod and no namespace.
 3. What happens when the state of a `Run` goes back.
 4. An `Assignment` ([`chart/crds`](../../chart/crds)) becomes a `Run` and gets its end: well, with a status, stopped, at its limit of time, and refused by name. Two copies that work by turns make one `Run`. Nothing of them is left.
+5. The gateway of a run takes the credential that the controller sealed to it, and the program starts. Its variables, its files and the objects of the cluster do not hold it. No call to an installation is made: the gateway trusts public authorities only, and the test has none.
 
 ## When the state of a run goes back
 

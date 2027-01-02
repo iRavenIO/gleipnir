@@ -470,7 +470,7 @@ func (c *Controller) accept(ctx context.Context, space string, i placement.Item,
 		return err
 	}
 	spec := AssignmentSpec{Run: run, Number: number, Level: n.Level, Image: n.Image, Command: n.Command, TimeSeconds: n.Limits.TimeSeconds,
-		Outputs: n.Outputs, MakeBefore: before}
+		Outputs: n.Outputs, Installation: n.Installation, MakeBefore: before}
 	if w := n.Inputs.Workspace; w != nil {
 		spec.Folder = &Folder{SHA256: w.SHA256}
 		for _, p := range n.Workspace {

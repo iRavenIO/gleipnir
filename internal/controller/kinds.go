@@ -61,6 +61,8 @@ type AssignmentSpec struct {
 	// Folder is the archive that fills the folder of the run, and Outputs are the files of it that belong to the result.
 	Folder  *Folder  `json:"folder,omitempty"`
 	Outputs []string `json:"outputs,omitempty"`
+	// Installation is the address of the installation, for a run whose program may call it.
+	Installation string `json:"installation,omitempty"`
 	// MakeBefore is when it is too late to make the run: the installation counts on that when it calls a silent run lost.
 	MakeBefore time.Time `json:"makeBefore"`
 	// Stop is the cause for which the run is to end. It is the only field that changes, and only once.
@@ -110,16 +112,20 @@ type baseRun struct {
 }
 
 type baseSpec struct {
-	CreatedBy   string         `json:"createdBy"`
-	Program     baseProgram    `json:"program"`
-	Interaction string         `json:"interaction"`
-	Life        string         `json:"life"`
-	Level       string         `json:"level"`
-	Image       string         `json:"image"`
-	Settings    map[string]any `json:"settings,omitempty"`
-	Inputs      *baseInputs    `json:"inputs,omitempty"`
-	Results     *baseResults   `json:"results,omitempty"`
-	Stop        bool           `json:"stop,omitempty"`
+	CreatedBy string `json:"createdBy"`
+	// RequestDigest stands for all other fields. The base signs it with the keys of the run, and so the controller sees that it seals a
+	// credential to the run that it made.
+	RequestDigest string         `json:"requestDigest,omitempty"`
+	Program       baseProgram    `json:"program"`
+	Interaction   string         `json:"interaction"`
+	Life          string         `json:"life"`
+	Level         string         `json:"level"`
+	Image         string         `json:"image"`
+	Settings      map[string]any `json:"settings,omitempty"`
+	Inputs        *baseInputs    `json:"inputs,omitempty"`
+	Secrets       []baseSecret   `json:"secrets,omitempty"`
+	Results       *baseResults   `json:"results,omitempty"`
+	Stop          bool           `json:"stop,omitempty"`
 }
 
 type baseInputs struct {

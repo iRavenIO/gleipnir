@@ -86,7 +86,8 @@ func (s *speaker) run(ctx context.Context) error {
 	if err != nil {
 		return errors.New("GLEIPNIR_CORE_IDENTITY_FILE cannot be read")
 	}
-	session, err := controller.OpenSession(ctx, s.kube, identity)
+	name := "system:serviceaccount:" + s.kube.Namespace + ":" + s.account()
+	session, err := controller.OpenSession(ctx, s.kube, name, identity)
 	if err != nil {
 		return err
 	}
@@ -101,7 +102,6 @@ func (s *speaker) run(ctx context.Context) error {
 	}}
 	lease := &controller.Lease{Kube: s.kube, Clock: s.clock, Namespace: s.kube.Namespace, Holder: s.name}
 	return lease.Run(ctx, func(ctx context.Context) error {
-		name := "system:serviceaccount:" + s.kube.Namespace + ":" + s.account()
 		bulk := *s.web
 		bulk.Timeout = 15 * time.Minute
 		files := &controller.Files{Kube: s.kube, API: &controller.Installation{Address: at, HTTP: &bulk}, Base: session,

@@ -31,6 +31,9 @@ type Carrier interface {
 	Folder(a Assignment) (*BaseFolder, error)
 	// Bring gives the folder to a run that waits for it. Once it did, a repeat does nothing.
 	Bring(a Assignment, uid, id string)
+	// Equip gives the credential of a run to its gateway, before the program begins. Once it did, a repeat does nothing. cause says why the
+	// run can have none.
+	Equip(a Assignment, uid, id, digest string) (cause string)
 	// Result brings the result of a run that ended to the installation. lost says what of it is not kept.
 	Result(a Assignment, uid, id string) (lost string, done bool)
 	// Output brings the output of a run to the installation while it runs, and over says that it has ended. It is done when the
@@ -116,10 +119,23 @@ func (w *Work) make(ctx context.Context, a Assignment) (Assignment, error) {
 	if folder != nil {
 		in.Spec.Inputs = &baseInputs{Files: folder}
 	}
+	if a.Spec.Installation != "" {
+		if w.Files == nil {
+			return w.end(ctx, a, End{State: domain.Failed, Cause: "This cluster cannot give a run a credential."})
+		}
+		if in.Spec.Secrets, err = reaches(a.Spec.Installation); err != nil {
+			return w.end(ctx, a, End{State: domain.Failed, Cause: err.Error()})
+		}
+	}
 	if w.Files != nil {
 		in.Spec.Results = &baseResults{Changes: true}
 		for _, o := range a.Spec.Outputs {
 			in.Spec.Results.Outputs = append(in.Spec.Results.Outputs, baseDir+"/"+o)
+		}
+	}
+	if in.Spec.Secrets != nil {
+		if in.Spec.RequestDigest, err = digestOf(in.Spec); err != nil {
+			return a, err
 		}
 	}
 	var r baseRun
@@ -190,6 +206,8 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 			next.Ending = timeCause(a)
 		case a.Spec.Folder != nil && next.StartedAt == nil && w.Clock.Now().Sub(a.Spec.MakeBefore) >= bringWithin:
 			next.Ending = "The folder could not be brought to the cluster in time."
+		case a.Spec.Installation != "" && next.StartedAt == nil && w.Clock.Now().Sub(a.Spec.MakeBefore) >= bringWithin:
+			next.Ending = "The credential of the run could not be brought to its gateway in time."
 		}
 	}
 	if next != a.Status {
@@ -199,6 +217,12 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 	if w.Files != nil && r.Status.ID != "" {
 		w.Files.Output(a, r.Meta.UID, r.Status.ID, false)
 		w.Files.Calls(a, r.Meta.UID, r.Status.ID)
+	}
+	if a.Spec.Installation != "" && next.Ending == "" && r.Status.State == "waiting" {
+		if cause := w.Files.Equip(a, r.Meta.UID, r.Status.ID, r.Spec.RequestDigest); cause != "" {
+			next.Ending = cause
+			return w.say(ctx, a, next)
+		}
 	}
 	if a.Spec.Folder != nil && next.Ending == "" && r.Status.State == "waiting" {
 		w.Files.Bring(a, r.Meta.UID, r.Status.ID)

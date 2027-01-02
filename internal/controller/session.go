@@ -22,8 +22,9 @@ type Session struct {
 }
 
 // OpenSession takes what the core shows of itself, which a person brought here, and trusts no other core. The fingerprint that the cluster
-// shows has to be that of these keys.
-func OpenSession(ctx context.Context, k *kube.Client, identity []byte) (*Session, error) {
+// shows has to be that of these keys. name is the one by which the API server knows the controller: a credential is sealed only to a run that
+// it made.
+func OpenSession(ctx context.Context, k *kube.Client, name string, identity []byte) (*Session, error) {
 	p, err := (&Work{Kube: k}).policy(ctx)
 	if err != nil {
 		return nil, err
@@ -33,7 +34,7 @@ func OpenSession(ctx context.Context, k *kube.Client, identity []byte) (*Session
 		return nil, err
 	}
 	const keyFile, identityFile, caFile, tokenFile = "key", "identity", "ca", "token"
-	place := client.Place{KeyFile: keyFile, IdentityFile: identityFile, Fingerprint: p.Status.Fingerprint, Relay: k.Server + relayPath}
+	place := client.Place{KeyFile: keyFile, IdentityFile: identityFile, Fingerprint: p.Status.Fingerprint, Relay: k.Server + relayPath, CreatedBy: name}
 	if strings.HasPrefix(k.Server, "https://") {
 		place.CAFile, place.TokenFile = caFile, tokenFile
 	}

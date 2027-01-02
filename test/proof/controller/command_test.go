@@ -38,6 +38,7 @@ import (
 
 	"github.com/iRavenIO/gleipnir/internal/api"
 	"github.com/iRavenIO/gleipnir/internal/controller"
+	"github.com/iRavenIO/gleipnir/internal/cred"
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/filestest"
 	"github.com/iRavenIO/gleipnir/internal/kube"
@@ -104,6 +105,7 @@ func open(t *testing.T, address string) (*installation, string) {
 	h := &api.Handlers{Store: i.store, Files: &filestest.Store{}, Settings: usual{}, Members: &members.Directory{Trust: trust, From: i.store}}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "gleipnir", Cache: c, Clock: clk}, BaseURL: i.issuer.Base,
 		InstallState: func(context.Context) (string, error) { return install.Installed, nil }, Verifier: i.issuer.Verifier()})
+	i.heimdall(h)
 	h.Routes(rt)
 
 	own, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -174,6 +176,33 @@ func (i *installation) change(c members.Change) {
 	require.Equal(i.t, 200, status, out)
 	i.list, err = i.list.Next(s)
 	require.NoError(i.t, err)
+}
+
+// heimdall gives the API a stand-in that makes a token that is easy to find.
+func (i *installation) heimdall(h *api.Handlers) {
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":"%s%d","expires_in":3600}`, markOfTokens, time.Now().UnixNano())
+	}))
+	i.t.Cleanup(web.Close)
+	h.Address = func() string { return "https://odin.example.com" }
+	h.Credentials = &cred.Keeper{Keys: unsealed{}, Table: i.store, Tenant: i.store.Tenant,
+		Heimdall: cred.Heimdall{Base: web.URL, Key: func(context.Context) ([]byte, error) { return []byte("a key"), nil }}}
+}
+
+const markOfTokens = "credential-of-a-run-"
+
+type unsealed struct{}
+
+func (unsealed) Seal(_ context.Context, _ string, b []byte, _ string) (string, error) {
+	return string(b), nil
+}
+func (unsealed) Open(_ context.Context, _, sealed, _ string) ([]byte, error) {
+	return []byte(sealed), nil
 }
 
 func (i *installation) ask(n int, command ...string) (made []string) {
@@ -404,6 +433,26 @@ func TestCommand(t *testing.T) {
 	require.Equal(t, shows(t).ID, member.ID)
 	i.change(members.Change{Members: []members.Entry{member}})
 	i.until("it leads", 2*time.Minute, func() bool { return shows(t).Leads })
+
+	t.Run("a credential for the gateway, and none in the box", func(t *testing.T) {
+		// The program says what its variable holds, and how many of its files and processes hold a credential. The search has the mark in two
+		// parts, so that it does not find itself.
+		status, out := i.call("POST", "runs", map[string]any{"kind": "command", "image": domain.ImageStandard, "scopes": []string{"huginn.call"},
+			"command": []string{"sh", "-c", `m=credential-of; m=$m-a-run; echo "variable: $ODIN_TOKEN"; echo "found: $( (env; cat /proc/[0-9]*/environ; grep -rs "$m" /etc /run /tmp /var /workspace /home /root) 2>/dev/null | grep -c "$m")"`}})
+		require.Equal(t, 201, status, out)
+		run := out["id"].(string)
+		i.until("its end", 6*time.Minute, func() bool {
+			is := i.states([]string{run})
+			return is[string(domain.Completed)]+is[string(domain.Failed)]+is[string(domain.Interrupted)] == 1
+		})
+		_, shown := i.call("GET", "runs/"+run, nil)
+		require.Equal(t, string(domain.Completed), shown["state"], shown["cause"])
+		said, _ := i.output(run)
+		require.Regexp(t, `^variable: \S+\nfound: 0\n$`, said["stdout"])
+		for _, kind := range []string{"runs.aviary.iraven.io", "assignments.gleipnir.iraven.io", "secrets", "configmaps"} {
+			require.NotContains(t, kubectl(t, "", "get", kind, "-A", "-o", "json"), markOfTokens, kind)
+		}
+	})
 
 	t.Run("100 runs and 10 kills", func(t *testing.T) {
 		began := time.Now()

@@ -52,7 +52,7 @@ The routes are in [`openapi.yaml`](openapi.yaml). A user with the role `admin` o
 
 ## A run that starts runs
 
-A program in a run can create runs at the same address, with the credential of its run. Gleipnir does not put such a credential into a box yet ([#89](https://github.com/iRavenIO/gleipnir/issues/89)), so today only the API knows these rules.
+A program in a run can create runs at the same address, with the credential of its run. Such a run is started with the scope `gleipnir.run.create`; see [below](#a-run-that-reaches-the-installation).
 
 - The new run is a child: it shows `parent`, and it has the owner of its parent. `GET /gleipnir/v1/runs?parent={id}` lists the children of a run.
 - A child has never more than its parent. Its level is not lower, and its time limit is at most what the parent has left. Otherwise `403 wider_than_parent` names the field. Without a level it asks for that of its parent.
@@ -81,7 +81,7 @@ A program that starts runs by itself, such as a scheduler, can give a create an 
 
 ## A run that reaches the installation
 
-A program in a closed box can use the models, the files and the other products of the installation it runs for. It never holds the credential for that: the gateway of its run adds it on the way. The API can do its part; the controller does not send the credential to the gateway yet ([#89](https://github.com/iRavenIO/gleipnir/issues/89)), so leave the key unset until then.
+A program in a closed box can use the models, the files and the other products of the installation it runs for. It never holds the credential for that: the gateway of its run adds it on the way.
 
 - The create names what the program may do: `"scopes": ["huginn.call", "muninn.user"]`. The run acts for the user who starts it, and gets no scope that this user does not have. Without `scopes` a run has no credential.
 - It needs a cluster and the token of a user. A key, or a run that starts a run, gets `403 scopes_refused`.
@@ -94,6 +94,15 @@ An administrator sets two settings:
 |---|---|
 | `gleipnir.installation.key` | a key of the installation at Heimdall that belongs to a key client. It has the scope `heimdall.run.issue`, and `run:<scope>` for each scope that a run may have. While it is not set, a create with `scopes` is refused |
 | `gleipnir.installation.address` | the address at which a program in a cluster finds the installation. Empty: the base address |
+
+How a program calls the installation:
+
+- It sends its calls to the address of the installation, with any `Authorization` or none. The gateway puts the credential in its place. The variable `ODIN_TOKEN` has a placeholder, for a program that will not start without a token.
+- An S3 client signs with a pair that means nothing, such as `odin` and `odin`, and takes `<address>/muninn/s3`. The S3 door reads the credential and not the signature. It needs the Muninn that comes after 0.8.0.
+- The address has a name, `https`, and a certificate of a public authority: the gateway trusts no other.
+- If the name leads to a private address, an administrator of the cluster opens this one name and port in the policy of Aviary, as `guardExceptions`. Every other private address stays closed.
+
+The controller gets the credential when the gateway of the run is there, seals it to this gateway, and writes it nowhere.
 
 The key service needs the key `odin-gleipnir-credentials`, with which the service `api` may seal and open.
 
