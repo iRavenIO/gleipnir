@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"slices"
 	"time"
 
 	"github.com/iRavenIO/odin/pkg/errs"
@@ -27,8 +28,10 @@ func (r Run) Left(log []Event, now int64) int64 {
 
 // Wider gives the first field in which a child would have more than the run that starts it, or an empty string. left is the
 // time that the parent still has, in seconds.
-func (r Run) Wider(level string, seconds, left int64) string {
+func (r Run) Wider(level string, seconds, left int64, scopes []string) string {
 	switch {
+	case slices.ContainsFunc(scopes, func(s string) bool { return !covers(r.Scopes, s) }):
+		return "scopes"
 	case r.Level == LevelIsolated && level != LevelIsolated:
 		return "level"
 	case seconds > left:

@@ -126,7 +126,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if by != nil {
-			if field := by.Wider(level.Level, in.Limits.TimeSeconds, left); field != "" {
+			if field := by.Wider(level.Level, in.Limits.TimeSeconds, left, in.Scopes); field != "" {
 				return errs.New("wider_than_parent", map[string]any{"field": field})
 			}
 		}
@@ -135,7 +135,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 			bound = []string{at.ID}
 		}
 		id := ids.New("run")
-		has, err := h.begin(r, id, in.Scopes, at)
+		has, err := h.begin(r, id, in.Scopes, at, by)
 		if err != nil {
 			return err
 		}

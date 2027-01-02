@@ -688,7 +688,7 @@ components:
       type: array
       maxItems: 100
       items: { type: string }
-      description: "what the program may do in the installation, for the user who starts the run. Its calls to the address of the installation get a credential with these scopes on the way, and the program never has it. Only a run on a cluster, started with the token of a user, can have them, and its time limit is at most 3300 seconds, which is then also the default. 403 scopes_refused, 503 credential_unavailable"
+      description: "what the program may do in the installation, for the user who starts the run. Its calls to the address of the installation get a credential with these scopes on the way, and the program never has it. Only a run on a cluster, started with the token of a user or by a run with the scope heimdall.run.issue, can have them, and its time limit is at most 3300 seconds, which is then also the default. 403 scopes_refused, 503 credential_unavailable"
     Origin:
       type: object
       required: [id]

@@ -59,6 +59,29 @@ func (k *Keeper) seal(ctx context.Context, run string, c Credential) (domain.Sea
 // Begin makes the credential of a run that is about to be written, from the token of its user.
 func (k *Keeper) Begin(ctx context.Context, run, token string, scopes []string) (domain.SealedCredential, error) {
 	c, err := k.Heimdall.For(ctx, run, token, scopes)
+	return k.begun(ctx, run, c, err)
+}
+
+// answerIn is the time that Heimdall may take to answer. A credential that is asked for near a full minute could else end after that of
+// the parent, and be refused.
+const answerIn = 10 * time.Second
+
+// BeginChild makes the credential of a run that the run parent starts, from the credential with which the parent calls. It holds as long
+// as that one and is never renewed: when it ends, the parent has ended too.
+func (k *Keeper) BeginChild(ctx context.Context, run, parent, token string, scopes []string) (domain.SealedCredential, error) {
+	has, err := k.Table.Credential(ctx, parent)
+	if err != nil {
+		return domain.SealedCredential{}, err
+	}
+	left := int((time.Until(time.UnixMilli(has.Ends)) - answerIn) / time.Minute)
+	if has.Sealed == "" || left < 1 {
+		return domain.SealedCredential{}, &Refused{"ended"}
+	}
+	c, err := k.Heimdall.Child(ctx, run, token, scopes, min(left, minutes))
+	return k.begun(ctx, run, c, err)
+}
+
+func (k *Keeper) begun(ctx context.Context, run string, c Credential, err error) (domain.SealedCredential, error) {
 	if err != nil {
 		return domain.SealedCredential{}, err
 	}
@@ -76,7 +99,8 @@ func (k *Keeper) End(ctx context.Context, run string) {
 	}
 }
 
-// Hand renews the credential of a run and gives it, for the cluster that is about to begin the run.
+// Hand renews the credential of a run and gives it, for the cluster that is about to begin the run. That of a run that a run started is
+// given as it is.
 func (k *Keeper) Hand(ctx context.Context, run string) (Credential, error) {
 	has, err := k.Table.Credential(ctx, run)
 	if err != nil {
@@ -90,6 +114,9 @@ func (k *Keeper) Hand(ctx context.Context, run string) (Credential, error) {
 		return Credential{}, err
 	}
 	defer clear(token)
+	if has.Parent != "" {
+		return Credential{Token: string(token), Ends: time.UnixMilli(has.Ends)}, nil
+	}
 	c, err := k.Heimdall.For(ctx, run, string(token), has.Scopes)
 	if err != nil {
 		return Credential{}, err

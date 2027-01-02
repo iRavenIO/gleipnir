@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -27,6 +28,9 @@ type heimdall struct {
 	refuses string
 	seconds int
 	bodies  []map[string]any
+	// parent is the credential of a run that may start runs, and callers who asked for each body.
+	parent  string
+	callers []string
 }
 
 func (h *heimdall) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +40,8 @@ func (h *heimdall) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(v)
 	}
-	if r.Header.Get("Authorization") != "Bearer the-key" {
+	caller := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if caller != "the-key" && caller != h.parent {
 		say(401, map[string]any{"error": map[string]any{"code": "unauthorized"}})
 		return
 	}
@@ -49,7 +54,7 @@ func (h *heimdall) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var in map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&in)
-	h.bodies = append(h.bodies, in)
+	h.bodies, h.callers = append(h.bodies, in), append(h.callers, caller)
 	run := in["run"].(string)
 	if was, again := h.last[run]; h.refuses != "" || again && in["subject_token"] != was {
 		say(403, map[string]any{"error": map[string]any{"code": h.refuses + "forbidden"}})
@@ -193,6 +198,61 @@ func TestCredential_Refused(t *testing.T) {
 	c.refused("credential_unavailable", 503, me, "POST", runs, ids.New("key"), reaching)
 	_, list := c.call(me, "GET", runs, "", "")
 	require.Empty(t, list["runs"], "no run was written")
+}
+
+func TestCredential_OfAChild(t *testing.T) {
+	c := openClusters(t)
+	h, k := c.reaches()
+	me := ids.New("usr")
+	m, _ := c.controller(true)
+	began := func(key, scopes string) (string, string) {
+		status, out := c.call(c.issuer.Token(t, map[string]any{"role": "admin", "sub": me}), "POST", runs, key,
+			`{"kind":"command","image":"standard","command":["true"],"scopes":[`+scopes+`]}`)
+		require.Equal(t, 201, status, out)
+		id := out["id"].(string)
+		return id, c.issuer.Run(t, me, id, nil, MayCreate, MayRead)
+	}
+	body := func(scopes string) string {
+		return `{"kind":"command","image":"standard","command":["true"],"limits":{"time_seconds":60},"scopes":[` + scopes + `]}`
+	}
+	h.seconds = 600
+	parent, its := began("1", `"gleipnir.run.create","heimdall.run.issue","huginn.call"`)
+	h.parent, h.seconds = its, 500
+
+	status, out := c.call(its, "POST", runs, "1", body(`"huginn.call:mdl_1"`))
+	require.Equal(t, 201, status, out)
+	id := out["id"].(string)
+	require.Equal(t, map[string]any{"run": id, "scopes": []any{"huginn.call:mdl_1"}, "minutes": 9.0}, h.bodies[1], "no longer than the parent")
+	require.Equal(t, its, h.callers[1])
+	require.NoError(t, k.Look(t.Context()))
+	require.NotContains(t, h.ended, id)
+	require.Equal(t, 1, strings.Count(strings.Join(h.callers, " "), its), "nobody can renew it")
+
+	_, code := m.take(9)
+	require.Empty(t, code)
+	require.Empty(t, m.place(id, 1))
+	require.Empty(t, m.needs(id, 1))
+	var got struct{ Token string }
+	before := h.given
+	require.Empty(t, m.ask("POST", "runs/"+id+"/1.1/credential", nil, &got))
+	require.Equal(t, h.last[id], got.Token)
+	require.Equal(t, before, h.given)
+
+	e := c.refused("wider_than_parent", 403, its, "POST", runs, "2", body(`"muninn.user"`))
+	require.Equal(t, "scopes", e["details"].(map[string]any)["field"])
+	e = c.refused("scopes_refused", 403, its, "POST", runs, "2", body(`"heimdall.run.issue"`))
+	require.Equal(t, "child_starts_no_run", e["details"].(map[string]any)["reason"])
+	_, other := began("2", `"gleipnir.run.create","huginn.call"`)
+	e = c.refused("scopes_refused", 403, other, "POST", runs, "2", body(`"huginn.call"`))
+	require.Equal(t, "parent_may_not_issue", e["details"].(map[string]any)["reason"])
+
+	// The credential of the parent is about to end.
+	h.parent = ""
+	_, err := c.store.DB.Exec(t.Context(), rq.Stmt{SQL: "UPDATE gleipnir_runs SET credential_ends_at = ? WHERE id = ?",
+		Args: []any{time.Now().Add(65 * time.Second).UnixMilli(), parent}})
+	require.NoError(t, err)
+	e = c.refused("scopes_refused", 403, its, "POST", runs, "3", body(`"huginn.call"`))
+	require.Equal(t, "ended", e["details"].(map[string]any)["reason"])
 }
 
 func TestCredential_ARunWithoutScopesHasNone(t *testing.T) {
