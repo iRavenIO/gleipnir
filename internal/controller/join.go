@@ -25,7 +25,16 @@ const (
 	keyTrust   = "trust"
 	// keySeen is the newest list that was seen. Whoever takes it out lets the controller take an older one.
 	keySeen = "checkpoint"
+	// keyStanding is what that list says of this member.
+	keyStanding = "standing"
 )
+
+// Standing is what a member remembers of the newest list, for a start at which the installation does not answer.
+type Standing struct {
+	Round uint64 `json:"round"`
+	// Alone says that no other member has a vote, and that this one has.
+	Alone bool `json:"alone"`
+}
 
 type secret struct {
 	Meta kube.Meta         `json:"metadata"`
@@ -36,6 +45,8 @@ type secret struct {
 type Identity struct {
 	ID, Key string
 	Trust   members.Trust
+	// Standing is empty before the first list.
+	Standing Standing
 
 	kube      *kube.Client
 	namespace string
@@ -62,6 +73,11 @@ func Identify(ctx context.Context, k *kube.Client, namespace string, api *Instal
 		if seen := s.Data[keySeen]; len(seen) > 0 {
 			me.Trust.Checkpoint = &members.Checkpoint{}
 			if err := json.Unmarshal(seen, me.Trust.Checkpoint); err != nil {
+				return Identity{}, errors.New("controller: the Secret " + SecretName + " is not whole")
+			}
+		}
+		if standing := s.Data[keyStanding]; len(standing) > 0 {
+			if err := json.Unmarshal(standing, &me.Standing); err != nil {
 				return Identity{}, errors.New("controller: the Secret " + SecretName + " is not whole")
 			}
 		}
@@ -127,5 +143,10 @@ func (i *Identity) Remember(ctx context.Context, l members.List) error {
 	if err != nil {
 		return err
 	}
-	return i.keep(ctx, map[string][]byte{keySeen: b})
+	me, confirmed := l.Confirmed(i.ID)
+	standing, err := json.Marshal(Standing{Round: uint64(l.Round), Alone: confirmed && me.Vote && l.Voter == i.ID})
+	if err != nil {
+		return err
+	}
+	return i.keep(ctx, map[string][]byte{keySeen: b, keyStanding: standing})
 }

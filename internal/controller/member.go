@@ -66,6 +66,11 @@ type MemberState struct {
 	Leads       bool       `json:"leads"`
 	WentBack    bool       `json:"went_back"`
 	Alarm       string     `json:"alarm"`
+	// LeaderAnswered is when the last report was sent that a leader answered. Patience is how many seconds after it the runs here end, and
+	// PatienceHeard the newest value that a leader gave. The next copy goes on from them.
+	LeaderAnswered *time.Time `json:"leaderAnswered,omitempty"`
+	Patience       int64      `json:"patience,omitempty"`
+	PatienceHeard  int64      `json:"patienceHeard,omitempty"`
 }
 
 // look reads what the administrators of the cluster want, and measures the tags.
@@ -78,6 +83,10 @@ func (c *Controller) look(ctx context.Context) error {
 		return err
 	}
 	c.drain, c.shown = m.Spec.Drain, m.Status
+	if c.patience.answered.IsZero() && m.Status.LeaderAnswered != nil {
+		c.patience.answered = *m.Status.LeaderAnswered
+		c.patience.inUse, c.patience.heard = time.Duration(m.Status.Patience)*time.Second, time.Duration(m.Status.PatienceHeard)*time.Second
+	}
 	p, err := c.Work.policy(ctx)
 	if err != nil {
 		return err
@@ -106,6 +115,10 @@ func (c *Controller) show(ctx context.Context) error {
 	if at := c.contact.UTC().Truncate(time.Second); !c.contact.IsZero() && (next.LastContact == nil || at.Sub(*next.LastContact) >= callEvery) {
 		next.LastContact = &at
 	}
+	if at := c.patience.answered.UTC().Truncate(time.Second); !c.patience.answered.IsZero() && (next.LeaderAnswered == nil || at.Sub(*next.LeaderAnswered) >= callEvery) {
+		next.LeaderAnswered = &at
+	}
+	next.Patience, next.PatienceHeard = int64(c.patience.inUse/time.Second), int64(c.patience.heard/time.Second)
 	if reflect.DeepEqual(next, c.shown) {
 		return nil
 	}

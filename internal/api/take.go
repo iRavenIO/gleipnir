@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -178,6 +179,8 @@ func (h *Handlers) placed(w http.ResponseWriter, r *http.Request) error {
 		leaderWords
 		openPlacement
 		State domain.PlacementState `json:"state"`
+		// Contact is for a run that is lost: the last moment at which its member can have heard from a leader.
+		Contact *time.Time `json:"last_contact"`
 	}
 	if err := h.asLeader(r, &in, &in.leaderWords, httpx.MaxBody, func(l store.Leader) error {
 		p, field := in.placement()
@@ -185,6 +188,13 @@ func (h *Handlers) placed(w http.ResponseWriter, r *http.Request) error {
 			return httpx.Invalid(field)
 		}
 		p.State = in.State
+		if at := in.Contact; at != nil {
+			ms := at.UnixMilli()
+			if in.State != domain.PlacementLost || ms < 0 || ms > h.Store.Clock.Now().Add(domain.WrongClock).UnixMilli() {
+				return httpx.Invalid("last_contact")
+			}
+			p.ContactAt = &ms
+		}
 		switch in.State {
 		case domain.Placed:
 			if p.Number.Round != l.List.Round {
@@ -195,13 +205,27 @@ func (h *Handlers) placed(w http.ResponseWriter, r *http.Request) error {
 			}
 			return h.Store.Placed(r.Context(), l, p)
 		case domain.PlacementEnded, domain.PlacementLost:
-			return h.Store.Closed(r.Context(), l, p)
+			stands, err := h.Store.Closed(r.Context(), l, p)
+			if err != nil || stands != domain.PlacementLost {
+				return err
+			}
+			return h.lost(r.Context(), p)
 		}
 		return httpx.Invalid("state")
 	}); err != nil {
 		return err
 	}
 	return nothing(w)
+}
+
+// lost ends a run whose placement is lost. What came of its output stands before the end.
+func (h *Handlers) lost(ctx context.Context, p domain.Placement) error {
+	last, err := files.LastPosition(ctx, h.Files, files.Pieces(files.Of(p.Run), p.Number))
+	if err != nil {
+		return away(err)
+	}
+	_, err = h.Store.Report(ctx, store.Report{On: p, To: domain.Lost, Output: last, Cause: domain.LostCause})
+	return err
 }
 
 // placement reads the words, or names the first field that is wrong.
@@ -491,13 +515,7 @@ func (h *Handlers) runsOnMember(w http.ResponseWriter, r *http.Request) error {
 	}
 	now, out := h.Store.Clock.Now().UnixMilli(), []runOnMember{}
 	for _, p := range found {
-		last := p.PlacedAt
-		if at := all[i].LastCall; at != nil {
-			last = max(last, *at)
-		}
-		if p.CutOffAt != nil {
-			last = *p.CutOffAt
-		}
+		last := p.LastContact(all[i].LastCall)
 		v := runOnMember{Run: p.Run, Owner: p.Owner, Number: p.Number.String(), State: p.Shown(now, last), PlacedAt: moment(p.PlacedAt),
 			NeedsAt: momentOr(p.NeedsAt), StartedAt: momentOr(p.StartedAt), EndedAt: momentOr(p.EndedAt), LastCall: momentOr(all[i].LastCall)}
 		if p.State == domain.Placed && v.State != p.State {
@@ -506,6 +524,10 @@ func (h *Handlers) runsOnMember(w http.ResponseWriter, r *http.Request) error {
 			if v.State == domain.PlacementLost {
 				v.Note = "Not confirmed by the clusters."
 			}
+		}
+		if p.State == domain.PlacementLost && p.RunState == domain.Lost {
+			end := p.SurelyEnded(last)
+			v.SurelyEndedAt, v.Note = momentOr(&end), "The clusters gave the run up. It may still live until surely_ended_at."
 		}
 		out = append(out, v)
 	}

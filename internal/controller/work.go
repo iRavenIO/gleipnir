@@ -25,6 +25,9 @@ type Work struct {
 	Clock  clock.Clock
 	// Files carries the folder in and the result out. Without it no run has either.
 	Files Carrier
+	// Keep says whether the leader counted on a run here, under this number, a moment ago. Nothing is made without it. Without Keep there is no
+	// leader to ask.
+	Keep func(run, number string) bool
 }
 
 // Carrier does work that takes longer than a step. Each call begins it, or says how far it is, and never waits for it.
@@ -139,8 +142,19 @@ func (w *Work) make(ctx context.Context, as *kube.Client, a Assignment) (Assignm
 			return a, err
 		}
 	}
+	// The token comes before the last look at the leader's word, and the create has no other one: a create that is held up after this does not
+	// outlive the token.
+	token, err := as.Token()
+	if err != nil {
+		return a, err
+	}
+	if w.Keep != nil && !w.Keep(a.Spec.Run, a.Spec.Number) {
+		return a, nil
+	}
+	once := *as
+	once.Token = func() (string, error) { return token, nil }
 	var r baseRun
-	if err := as.CreateKind(ctx, Runs, a.Meta.Namespace, in, &r); err != nil {
+	if err := once.CreateKind(ctx, Runs, a.Meta.Namespace, in, &r); err != nil {
 		// Also when it exists, or when nobody knows: the next step finds it.
 		return a, err
 	}

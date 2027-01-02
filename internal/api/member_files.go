@@ -24,7 +24,7 @@ func (h *Handlers) resultOf(r *http.Request) (domain.Placement, domain.ResultPar
 	if err != nil {
 		return on, domain.ResultPart{}, err
 	}
-	run, err := h.Store.HeldRun(r.Context(), on)
+	run, err := h.Store.Bringing(r.Context(), on)
 	if err != nil {
 		return on, domain.ResultPart{}, memberFault(err)
 	}

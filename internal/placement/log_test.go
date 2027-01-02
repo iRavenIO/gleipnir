@@ -85,7 +85,7 @@ func permutations(n int, do func(order []int)) {
 func TestMachine_EveryOrder(t *testing.T) {
 	run, one, two := ids.New("run"), ids.New("mem"), ids.New("mem")
 	words := []Entry{taken(run), {Kind: Placed, Run: run, Member: one}, {Kind: Placed, Run: run, Member: two}, taken(run), {Kind: Ended, Run: run},
-		{Kind: Lost, Run: run}, {Kind: Told, Run: run}}
+		{Kind: Lost, Run: run, Contact: &began}, {Kind: Told, Run: run}}
 	orders := 0
 	permutations(len(words), func(order []int) {
 		orders++
@@ -105,7 +105,7 @@ func TestMachine_EveryOrder(t *testing.T) {
 			case e.Kind == Placed && want.ID != "" && want.State == "":
 				want.State, want.Member, want.Position = Placed, e.Member, at
 			case (e.Kind == Ended || e.Kind == Lost) && want.ID != "" && want.EndedAt == nil:
-				want.State, want.EndedAt = e.Kind, &began
+				want.State, want.EndedAt, want.Contact = e.Kind, &began, e.Contact
 			case e.Kind == Told && want.EndedAt != nil:
 				want.Told = true
 			default:
@@ -136,7 +136,7 @@ func TestMachine_HowLongARunStays(t *testing.T) {
 	require.True(t, say(taken(run)))
 	require.True(t, say(Entry{Kind: Placed, Run: run, Member: ids.New("mem")}))
 	require.False(t, say(Entry{Kind: Ended, Run: run, Position: 1}))
-	require.False(t, say(Entry{Kind: Lost, Run: run}))
+	require.False(t, say(Entry{Kind: Lost, Run: run, Contact: &began}))
 	require.False(t, say(Entry{Kind: Told, Run: run}))
 	require.True(t, say(Entry{Kind: Ended, Run: run, Position: 2}))
 	at = at.Add(100 * 24 * time.Hour)
@@ -153,6 +153,34 @@ func TestMachine_HowLongARunStays(t *testing.T) {
 	require.True(t, say(Entry{Kind: Seen, Seen: "a.3"}))
 	require.Empty(t, m.all())
 	require.Equal(t, began, m.Since)
+}
+
+// The values of the patience that a member may still go by stand beside the newest one until every member has that.
+func TestMachine_ThePatienceBefore(t *testing.T) {
+	m, n := newMachine(), uint64(0)
+	say := func(k Kind, seconds int64) bool {
+		n++
+		b, err := json.Marshal(Entry{Kind: k, Seconds: seconds})
+		require.NoError(t, err)
+		return m.Apply(&raft.Log{Index: n, Data: b, AppendedAt: began}).(Applied).Took
+	}
+	is := func(now, before int64) {
+		t.Helper()
+		require.Equal(t, [2]int64{now, before}, [2]int64{m.Patience, m.Before})
+	}
+	require.True(t, say(Patience, 7200))
+	is(7200, 0)
+	require.False(t, say(Patience, 7200))
+	require.False(t, say(Settled, 7200))
+	require.True(t, say(Patience, 3600))
+	is(3600, 7200)
+	require.True(t, say(Patience, 9000))
+	is(9000, 7200)
+	require.True(t, say(Patience, 600))
+	is(600, 9000)
+	require.False(t, say(Settled, 9000), "a word about an older value")
+	require.True(t, say(Settled, 600))
+	is(600, 0)
 }
 
 func TestLog(t *testing.T) {
@@ -177,7 +205,8 @@ func TestLog(t *testing.T) {
 			says(t, l, Entry{Kind: Placed, Run: bad, Member: member}, false)
 			says(t, l, Entry{Kind: Seen, Seen: "lif_a.7"}, true)
 			for _, e := range []Entry{{}, {Kind: "other"}, {Kind: Placed, Run: one}, {Kind: Placed, Run: "a", Member: member}, {Kind: Taken}, {Kind: Seen},
-				{Kind: Told, Run: one, Position: 1}, {Kind: Seen, Seen: strings.Repeat("a", MostBytes)}, {Kind: Ended, Run: one, Member: member}} {
+				{Kind: Told, Run: one, Position: 1}, {Kind: Seen, Seen: strings.Repeat("a", MostBytes)}, {Kind: Ended, Run: one, Member: member},
+				{Kind: Lost, Run: one}, {Kind: Ended, Run: one, Contact: &began}, {Kind: Patience}, {Kind: Settled, Seconds: -1}, {Kind: Told, Run: one, Seconds: 1}} {
 				_, err := l.Propose(e)
 				require.ErrorIs(t, err, ErrInvalid)
 			}

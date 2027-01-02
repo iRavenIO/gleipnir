@@ -31,7 +31,7 @@ func (h *Handlers) kept(r *http.Request) (*domain.Run, []domain.ResultPart, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	if !found.State.Ended() || found.EndedAt == nil {
+	if !domain.Over(found.State) || found.EndedAt == nil {
 		return nil, nil, errs.New("run_not_ended")
 	}
 	if h.removed(found.EndedAt) {

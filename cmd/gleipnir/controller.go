@@ -76,6 +76,12 @@ func (s *speaker) run(ctx context.Context) error {
 			return fmt.Errorf("GLEIPNIR_ROOM is not a number from 1 to %d", mostRoom)
 		}
 	}
+	patience := controller.UsualPatience
+	if v := s.env("GLEIPNIR_PATIENCE"); v != "" {
+		if patience, err = time.ParseDuration(v); err != nil || patience < controller.LeastPatience || patience > controller.MostPatience || patience%time.Second != 0 {
+			return fmt.Errorf("GLEIPNIR_PATIENCE is not a time such as 2h, from %s to %s", controller.LeastPatience, controller.MostPatience)
+		}
+	}
 	identity, err := os.ReadFile(s.env("GLEIPNIR_CORE_IDENTITY_FILE"))
 	if err != nil {
 		return errors.New("GLEIPNIR_CORE_IDENTITY_FILE cannot be read")
@@ -111,6 +117,7 @@ func (s *speaker) run(ctx context.Context) error {
 		_, _ = fmt.Fprintf(s.out, "This cluster is the member %s. `kubectl get members.gleipnir.iraven.io` shows its fingerprint, for the administrator who confirms it.\n", me.ID)
 		api.Key, files.API.Key = me.Key, me.Key
 		c := &controller.Controller{Member: me.ID, API: api, Trust: me.Trust, Room: room, Home: s.kube.Namespace, Remember: me.Remember,
+			Standing: me.Standing, Patience: patience,
 			Work: &controller.Work{Kube: s.kube, Owners: all, Clock: s.clock, Files: files},
 			Stores: func(ctx context.Context, round uint64) (placement.Stores, error) {
 				return raftstore.Open(ctx, s.kube, s.clock, round, raftstore.Patience)

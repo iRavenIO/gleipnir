@@ -151,6 +151,22 @@ type run struct {
 	Cause     *string       `json:"cause"`
 	CreatedAt string        `json:"created_at"`
 	EndedAt   *string       `json:"ended_at"`
+	Lost      *lost         `json:"lost,omitempty"`
+}
+
+// lost is what is known of a run that the clusters gave up.
+type lost struct {
+	// SurelyEndedAt is the moment after which the run cannot live any more.
+	SurelyEndedAt string `json:"surely_ended_at"`
+	// End is what its cluster told after all.
+	End *lateEnd `json:"end"`
+}
+
+type lateEnd struct {
+	State      domain.State `json:"state"`
+	Cause      string       `json:"cause"`
+	ExitStatus *int64       `json:"exit_status"`
+	At         string       `json:"at"`
 }
 
 func show(r domain.Run) run {
@@ -159,6 +175,12 @@ func show(r domain.Run) run {
 	if r.EndedAt != nil {
 		at := moment(*r.EndedAt)
 		out.EndedAt = &at
+	}
+	if r.State == domain.Lost && r.ContactAt != nil {
+		out.Lost = &lost{SurelyEndedAt: moment(domain.Placement{Limits: r.Limits}.SurelyEnded(*r.ContactAt))}
+		if l := r.Late; l != nil {
+			out.Lost.End = &lateEnd{l.State, l.Cause, l.ExitStatus, moment(l.At)}
+		}
 	}
 	return out
 }

@@ -63,7 +63,7 @@ func (s *Store) KeepResult(ctx context.Context, on domain.Placement, parts []dom
 // a number stands. It answers ErrNotPlaced when the run is not placed so, or has ended.
 func (s *Store) KeepPart(ctx context.Context, on domain.Placement, p domain.ResultPart) error {
 	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO gleipnir_results (run_id, number, name, bytes, sha384, created_at)" +
-		" SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state NOT IN " + ended + ") AND " + under +
+		" SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state NOT IN " + told + " AND late IS NULL) AND " + under +
 		" ON CONFLICT DO NOTHING",
 		Args: append([]any{on.Run, p.Number, p.Name, p.Bytes, p.SHA384, s.now(), s.Tenant, on.Run}, s.number(on)...)}); err != nil {
 		return err
@@ -75,9 +75,18 @@ func (s *Store) KeepPart(ctx context.Context, on domain.Placement, p domain.Resu
 	return err
 }
 
+// Bringing gives a run to the member that has it and may bring its result: until the member told the end, also when the run was given up.
+func (s *Store) Bringing(ctx context.Context, p domain.Placement) (domain.Run, error) {
+	return s.heldRun(ctx, p, s.holdsIn(ctx, p, "('placed', 'lost')", told+" AND r.late IS NULL"))
+}
+
 // HeldRun gives a run to the member that Holds it.
 func (s *Store) HeldRun(ctx context.Context, p domain.Placement) (domain.Run, error) {
-	if err := s.Holds(ctx, p); err != nil {
+	return s.heldRun(ctx, p, s.Holds(ctx, p))
+}
+
+func (s *Store) heldRun(ctx context.Context, p domain.Placement, err error) (domain.Run, error) {
+	if err != nil {
 		return domain.Run{}, err
 	}
 	found, err := s.runs(ctx, rq.Weak, " WHERE tenant_id = ? AND id = ?", s.Tenant, p.Run)

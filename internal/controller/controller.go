@@ -53,10 +53,20 @@ type Controller struct {
 	Home string
 	// Remember keeps what the newest list says, so that no later start takes an older one.
 	Remember func(ctx context.Context, l members.List) error
+	// Standing is what an earlier start remembered of the list. It counts until the installation gives the list itself.
+	Standing Standing
+	// Patience is how long the members go on without a leader, or 0 for the usual value.
+	Patience time.Duration
 
 	directory *members.Directory
-	called    time.Time
-	log       *placement.Log
+	list      *members.List
+	patience  patience
+	reported  time.Time
+	leading   *leading
+	// ask brings a report to the leader of another cluster. Without it the leader is in this process.
+	ask    func(ctx context.Context, r Report) (Answer, error)
+	called time.Time
+	log    *placement.Log
 	// compared is the term in which the log was held against what the installation has, and heard the last answer to the leader.
 	compared uint64
 	heard    time.Time
@@ -129,7 +139,10 @@ func (c *Controller) Turn(ctx context.Context) error {
 		failed = errors.Join(failed, err)
 	}
 	if c.log != nil && c.log.IsLeader() {
-		err := c.lead(ctx)
+		err := c.leads().watch(c.Work.Clock.Now(), c.Member, c.awaited())
+		if err == nil {
+			err = c.lead(ctx)
+		}
 		if errors.Is(err, placement.ErrDoubt) {
 			return ErrOver
 		}
@@ -174,9 +187,13 @@ func (c *Controller) follow(ctx context.Context, now time.Time) error {
 	// A change counts only when its signature, its version and its round fit what is known here. The round of the answer is not even read.
 	list, err := c.directory.List(ctx)
 	if c.alarm = c.alarmOf(err); err != nil {
+		if c.log == nil && c.list == nil && c.Standing.Alone && c.API.failed && code(err) == "" {
+			// The only voter needs nobody to lead. What its log holds goes on.
+			return errors.Join(err, c.open(ctx, c.Standing.Round))
+		}
 		return err
 	}
-	c.contact = now
+	c.contact, c.list = now, &list
 	if c.API.named > list.Round {
 		c.alarm = AlarmNotSigned
 	}
@@ -196,6 +213,24 @@ func (c *Controller) follow(ctx context.Context, now time.Time) error {
 		}
 		return nil
 	}
+	return c.open(ctx, round)
+}
+
+// awaited are the members whose word about the patience counts, or none while the list is not known.
+func (c *Controller) awaited() (all []string) {
+	if c.list == nil {
+		return nil
+	}
+	for id := range c.list.Members {
+		if _, ok := c.list.Confirmed(id); ok {
+			all = append(all, id)
+		}
+	}
+	return all
+}
+
+// open begins the log of a round.
+func (c *Controller) open(ctx context.Context, round uint64) error {
 	c.Close()
 	stores, err := c.Stores(ctx, round)
 	if err != nil {
@@ -234,6 +269,10 @@ func (c *Controller) lead(ctx context.Context) error {
 	// A cluster without room takes nothing. It asks all the same, or it would not learn that the database of the installation was put back.
 	if c.compared != c.log.Term() || room <= 0 && c.Work.Clock.Now().Sub(c.heard) >= callEvery {
 		if err := c.compare(ctx); err != nil || c.wentBack {
+			if err != nil && !errors.Is(err, placement.ErrDoubt) && code(err) == "" {
+				// The installation is away. A place is given all the same, and no run is made before the installation knows of it.
+				return errors.Join(err, c.assign())
+			}
 			return err
 		}
 	}
@@ -255,6 +294,18 @@ func (c *Controller) lead(ctx context.Context) error {
 		failed = errors.Join(failed, c.bring(ctx, i))
 	}
 	return failed
+}
+
+// assign gives a place to every run of the log that has none.
+func (c *Controller) assign() error {
+	for _, i := range c.log.Items() {
+		if i.State == "" {
+			if _, err := c.give(&i); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // places is how many runs may live here: what was set, and never more than the base lets live.
@@ -378,18 +429,27 @@ func (c *Controller) over(i placement.Item, kind placement.Kind) error {
 	return err
 }
 
+// give writes into the log that this member has a run, if it may.
+func (c *Controller) give(i *placement.Item) (given bool, err error) {
+	if len(i.Where) > 0 && !slices.Contains(i.Where, c.Member) {
+		return false, nil
+	}
+	a, err := c.log.Propose(placement.Entry{Kind: placement.Placed, Run: i.ID, Member: c.Member})
+	if err != nil || !a.Took {
+		return false, err
+	}
+	i.State, i.Member, i.Position = placement.Placed, c.Member, a.At
+	return true, nil
+}
+
 // bring does what comes next for one run of the log.
 func (c *Controller) bring(ctx context.Context, i placement.Item) error {
 	switch i.State {
 	case "":
-		if len(i.Where) > 0 && !slices.Contains(i.Where, c.Member) {
-			return nil
-		}
-		a, err := c.log.Propose(placement.Entry{Kind: placement.Placed, Run: i.ID, Member: c.Member})
-		if err != nil || !a.Took {
+		given, err := c.give(&i)
+		if err != nil || !given {
 			return err
 		}
-		i.State, i.Member, i.Position = placement.Placed, c.Member, a.At
 		return c.place(ctx, i)
 	case placement.Placed:
 		return c.place(ctx, i)
@@ -402,7 +462,7 @@ func (c *Controller) bring(ctx context.Context, i placement.Item) error {
 		if i.State == placement.Lost {
 			state = domain.PlacementLost
 		}
-		if err := c.API.placed(ctx, c.words(), c.placedOf(i), state); err != nil && code(err) != "not_placed" {
+		if err := c.API.placed(ctx, c.words(), c.placedOf(i), state, i.Contact); err != nil && code(err) != "not_placed" {
 			return c.refused(ctx, err)
 		}
 	}
@@ -427,7 +487,7 @@ func (c *Controller) place(ctx context.Context, i placement.Item) error {
 	case !errors.Is(err, kube.ErrNotFound):
 		return err
 	}
-	if err := c.API.placed(ctx, c.words(), c.placedOf(i), domain.Placed); err != nil {
+	if err := c.API.placed(ctx, c.words(), c.placedOf(i), domain.Placed, nil); err != nil {
 		switch code(err) {
 		case "not_taken", "already_placed", "run_over":
 			return errors.Join(c.notMade(ctx, i.ID, number, ""), c.over(i, placement.Ended))
@@ -524,6 +584,8 @@ func (c *Controller) work(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.Work.Keep = c.keeps
+	failed = errors.Join(c.hear(ctx, all), c.cutOff(ctx, all))
 	for _, a := range all {
 		there[a.Spec.Run] = true
 		if a.Status.State == Reported {
@@ -539,6 +601,10 @@ func (c *Controller) work(ctx context.Context) error {
 		free--
 		if c.log == nil || !strings.HasPrefix(a.Spec.Number, strconv.FormatUint(c.log.Round(), 10)+".") {
 			others++
+		}
+		if c.Work.Clock.Now().Sub(c.reported) >= callEvery {
+			// A step can take long while the installation does not answer.
+			failed = errors.Join(failed, c.hear(ctx, all))
 		}
 		failed = errors.Join(failed, c.step(ctx, a.Meta.Namespace, a.Spec.Run))
 	}

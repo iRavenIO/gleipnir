@@ -362,6 +362,14 @@ func (l *Log) Seen() string {
 	return l.machine.state.Seen
 }
 
+// Patience gives how long a member goes on without a leader, and the largest value before it that one may still go by, or 0. Both are 0 in a
+// log that never heard of it.
+func (l *Log) Patience() (now, before time.Duration) {
+	l.machine.mu.RLock()
+	defer l.machine.mu.RUnlock()
+	return time.Duration(l.machine.Patience) * time.Second, time.Duration(l.machine.Before) * time.Second
+}
+
 // Since is the moment from which the log is whole. It is zero while the log is empty.
 func (l *Log) Since() time.Time {
 	l.machine.mu.RLock()

@@ -33,7 +33,8 @@ func history(t *testing.T, r *rand.Rand, n int) (out []*raft.Log) {
 		if all := m.all(); len(all) > 0 && r.IntN(5) > 0 {
 			of := all[max(0, len(all)-1-r.IntN(8))]
 			e = []Entry{{Kind: Placed, Run: of.ID, Member: member}, {Kind: Ended, Run: of.ID, Position: of.Position},
-				{Kind: Lost, Run: of.ID, Position: of.Position}, {Kind: Told, Run: of.ID}, {Kind: Seen, Seen: fmt.Sprint("lif_a.", i)}, taken(of.ID)}[r.IntN(6)]
+				{Kind: Lost, Run: of.ID, Position: of.Position, Contact: &began}, {Kind: Told, Run: of.ID}, {Kind: Seen, Seen: fmt.Sprint("lif_a.", i)}, taken(of.ID),
+				{Kind: Patience, Seconds: int64(1 + r.IntN(3))}, {Kind: Settled, Seconds: int64(1 + r.IntN(3))}}[r.IntN(8)]
 		}
 		b, err := json.Marshal(e)
 		require.NoError(t, err)
@@ -57,6 +58,11 @@ func TestMachine_ASnapshotAndTheRest(t *testing.T) {
 	}
 	require.Len(t, kinds, 4, "runs that wait, have a place, ended and were lost: %v", kinds)
 
+	text := func(m *machine) string {
+		b, err := json.Marshal(m.state)
+		require.NoError(t, err)
+		return string(b)
+	}
 	first := newMachine()
 	for cut := range len(log) + 1 {
 		shot, err := first.Snapshot()
@@ -67,8 +73,7 @@ func TestMachine_ASnapshotAndTheRest(t *testing.T) {
 			second.Apply(l)
 		}
 		require.Equal(t, whole.all(), second.all(), "cut at %d", cut)
-		require.Equal(t, whole.state.Seen, second.state.Seen)
-		require.True(t, whole.Since.Equal(second.Since))
+		require.Equal(t, text(whole), text(second), "cut at %d", cut)
 		if cut < len(log) {
 			first.Apply(log[cut])
 		}

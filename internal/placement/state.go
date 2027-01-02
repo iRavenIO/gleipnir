@@ -30,6 +30,10 @@ const (
 	Told Kind = "told"
 	// Seen: the last count that an answer to take gave.
 	Seen Kind = "seen"
+	// Patience: how long a member goes on without a leader has another value. The one before holds beside it until Settled, which says that
+	// every member has confirmed the new one.
+	Patience Kind = "patience"
+	Settled  Kind = "settled"
 )
 
 // Run is what the leader must know to place it. Its command and its folder never come here.
@@ -44,21 +48,29 @@ type Run struct {
 // Entry is one word of the log.
 type Entry struct {
 	Kind Kind `json:"kind"`
-	// Take is for Taken alone, and Seen for the kind of its name. The others name the run.
-	Take *Run   `json:"take,omitempty"`
-	Seen string `json:"seen,omitempty"`
-	Run  string `json:"run,omitempty"`
+	// Take is for Taken alone, Seen for the kind of its name, and Seconds for Patience and Settled. The others name the run.
+	Take    *Run   `json:"take,omitempty"`
+	Seen    string `json:"seen,omitempty"`
+	Seconds int64  `json:"seconds,omitempty"`
+	Run     string `json:"run,omitempty"`
 	// Member is for Placed.
 	Member string `json:"member,omitempty"`
 	// Position is that of the placement which ended or was lost, and 0 for a run that never had one.
 	Position uint64 `json:"position,omitempty"`
+	// Contact is for Lost: the last moment at which the member can have heard from a leader.
+	Contact *time.Time `json:"contact,omitempty"`
 }
 
 // MostBytes is how large an entry may be.
 const MostBytes = 4 << 10
 
 func (e Entry) valid() bool {
+	if of := e.Kind == Patience || e.Kind == Settled; of != (e.Seconds > 0) || e.Seconds < 0 || (e.Kind == Lost) != (e.Contact != nil) {
+		return false
+	}
 	switch e.Kind {
+	case Patience, Settled:
+		return e.Take == nil && e.Seen+e.Run+e.Member == "" && e.Position == 0
 	case Taken:
 		return e.Take != nil && ids.Valid(e.Take.ID, "run") && e.Take.Owner != "" && e.Seen+e.Run+e.Member == "" && e.Position == 0
 	case Placed:
@@ -94,6 +106,8 @@ type Item struct {
 	TakenAt uint64     `json:"taken_at"`
 	EndedAt *time.Time `json:"ended_at,omitempty"`
 	Told    bool       `json:"told,omitempty"`
+	// Contact is that of the entry which said that the run is lost.
+	Contact *time.Time `json:"contact,omitempty"`
 }
 
 // keepEnded is how long after its end a run is known at least, and longer until the end was told. The leader names those that ended in the last
@@ -105,6 +119,9 @@ type state struct {
 	Since time.Time       `json:"since"`
 	Seen  string          `json:"seen"`
 	Items map[string]Item `json:"items"`
+	// Patience is the newest value in seconds, and Before the largest of those before it that a member may still go by.
+	Patience int64 `json:"patience,omitempty"`
+	Before   int64 `json:"before,omitempty"`
 }
 
 // machine is the state that the log leads to. What it does follows from the entries alone, so it is the same for everybody who reads them.
@@ -148,6 +165,20 @@ func (m *machine) take(e Entry, position uint64, at time.Time) bool {
 		m.state.Seen = e.Seen
 		return took
 	}
+	switch e.Kind {
+	case Patience:
+		took := m.Patience != e.Seconds
+		if took {
+			m.Patience, m.Before = e.Seconds, max(m.Before, m.Patience)
+		}
+		return took
+	case Settled:
+		took := m.Before != 0 && m.Patience == e.Seconds
+		if took {
+			m.Before = 0
+		}
+		return took
+	}
 	if e.Kind == Taken {
 		if _, there := m.Items[e.Take.ID]; there {
 			return false
@@ -163,7 +194,7 @@ func (m *machine) take(e Entry, position uint64, at time.Time) bool {
 	case e.Kind == Placed && i.State == "":
 		i.State, i.Member, i.Position = Placed, e.Member, position
 	case (e.Kind == Ended || e.Kind == Lost) && !over && i.Position == e.Position:
-		i.State, i.EndedAt = e.Kind, &at
+		i.State, i.EndedAt, i.Contact = e.Kind, &at, e.Contact
 	case e.Kind == Told && over && !i.Told:
 		i.Told = true
 	default:

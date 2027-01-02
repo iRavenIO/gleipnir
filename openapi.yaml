@@ -107,7 +107,7 @@ paths:
     get:
       operationId: listRunEvents
       summary: What happened in a run, in order (gleipnir.run.read)
-      description: "Ask again with the last position until a state event says completed, failed or interrupted. Nothing follows that event. A page can hold fewer events than the limit although more are there, because it holds about 8 MiB at most. The output lies in the object store: while that cannot be reached, a page that would hold output answers 503 store_unavailable."
+      description: "Ask again with the last position until a state event says completed, failed, interrupted or lost. Nothing follows that event. A page can hold fewer events than the limit although more are there, because it holds about 8 MiB at most. The output lies in the object store: while that cannot be reached, a page that would hold output answers 503 store_unavailable."
       parameters:
         - { $ref: "#/components/parameters/Id" }
         - { name: after, in: query, required: false, description: the position of the last event that is known, schema: { type: integer, minimum: 0, default: 0 } }
@@ -283,7 +283,7 @@ paths:
     get:
       operationId: listMemberRuns
       summary: The runs that a member has or had, the newest number first (gleipnir.place.manage)
-      description: "This is the copy of what the leader told. A member that has stopped calling shows its open runs as cut_off, and after surely_ended_at as lost. The runs that a member of the kind fake had before its `gleipnir follow` was lost are shown the same way. Nobody starts one of them again."
+      description: "This is the copy of what the leader told. A member that has stopped calling shows its open runs as cut_off, and after surely_ended_at as lost. A run that the leader gave up is lost at once. The runs that a member of the kind fake had before its `gleipnir follow` was lost are shown the same way. Nobody starts one of them again."
       parameters:
         - { $ref: "#/components/parameters/Id" }
         - { name: limit, in: query, schema: { type: integer } }
@@ -905,6 +905,7 @@ components:
         member: { type: string, pattern: "^mem_" }
         number: { $ref: "#/components/schemas/PlaceNumber" }
         state: { type: string, enum: [placed, ended, lost] }
+        last_contact: { type: string, format: date-time, description: "only for lost: the last moment at which the member can have heard from a leader; at most 10 minutes ahead of the clock here. surely_ended_at counts from it" }
     Held:
       type: object
       required: [protocol, round, term, restore, log_whole_since]
@@ -988,7 +989,7 @@ components:
       required: [end, cause, patch, outputs]
       additionalProperties: false
       properties:
-        end: { type: string, enum: [completed, failed, interrupted] }
+        end: { type: string, enum: [completed, failed, interrupted, lost], description: "for lost, what the cluster brings after all is added to the result" }
         cause: { type: [string, "null"] }
         patch:
           description: "what differs between the folder at the start and at the end, in the format of git diff --binary; what is named .git is left out. A run whose changed files have more than 2 GiB fails without a result. null when nothing was kept, because the command never ran, the runner was lost, or the cause says that the result was not kept."
@@ -1024,7 +1025,7 @@ components:
         time_seconds: { type: integer, minimum: 1, maximum: 86400, default: 3600, description: "for a run that a run starts, at most what its parent has left, and that without a value if it is less than the default" }
     State:
       type: string
-      enum: [queued, preparing, waiting, starting, running, ending, completed, failed, interrupted]
+      enum: [queued, preparing, waiting, starting, running, ending, completed, failed, interrupted, lost]
     Run:
       type: object
       required: [id, owner, kind, level, level_asked, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at]
@@ -1049,6 +1050,26 @@ components:
         cause: { type: [string, "null"], description: one sentence that says why the run ended }
         created_at: { type: string, format: date-time }
         ended_at: { type: [string, "null"], format: date-time }
+        lost: { $ref: "#/components/schemas/Lost" }
+    Lost:
+      type: object
+      description: "only for a run in the state lost: the clusters gave it up, because its cluster was silent for too long. Nothing starts it again"
+      required: [surely_ended_at, end]
+      additionalProperties: false
+      properties:
+        surely_ended_at: { type: string, format: date-time, description: "after this the run cannot live any more; before it, a second start can do the same work twice" }
+        end:
+          description: what the cluster of the run told after all, or null
+          anyOf:
+            - { type: "null" }
+            - type: object
+              required: [state, cause, exit_status, at]
+              additionalProperties: false
+              properties:
+                state: { type: string, enum: [completed, failed, interrupted] }
+                cause: { type: string }
+                exit_status: { type: [integer, "null"] }
+                at: { type: string, format: date-time }
     Event:
       type: object
       description: "state: the run went to a state. output: a piece of the output. gap: output that was left out, because a run keeps 64 MiB, or because it was removed after 30 days. Output behind the first MiB, or behind 100,000 pieces, comes in blocks up to 5 seconds late; the order between the two streams is kept from block to block only. All output of a run that writes for minutes can come up to 5 seconds late."
