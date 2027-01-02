@@ -363,6 +363,35 @@ func (f *Files) batch(ctx context.Context) (more bool, err error) {
 	return more, nil
 }
 
+// ofProgram tells whether a record is of the program of a run. The base writes the first one before it starts the program.
+func ofProgram(text []byte) bool {
+	var said struct {
+		Kind  string `json:"kind"`
+		Attrs struct {
+			ID  string `json:"id"`
+			Act string `json:"act"`
+		} `json:"attrs"`
+	}
+	return json.Unmarshal(text, &said) == nil && said.Kind == "process" && said.Attrs.ID == "main" && said.Attrs.Act == "exec"
+}
+
+// Began tells whether the program of a run that ended was ever started. It is not known when the base cannot give its log.
+func (f *Files) Began(a Assignment, uid, id string) (began, known, done bool) {
+	done, err := f.do(a.Spec.Run, "began", resultWithin, false, func(ctx context.Context, c *carried) error {
+		var found bool
+		if err := f.open(ctx, c, a, uid, func() (err error) { found, err = f.Base.Began(ctx, id); return err }); err != nil {
+			return err
+		}
+		f.mu.Lock()
+		c.began = found
+		f.mu.Unlock()
+		return nil
+	})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.runs[a.Spec.Run].began, err == nil, done
+}
+
 // wrote finds in a record how much the program of a run wrote.
 func wrote(text []byte) (out [2]int64, found bool) {
 	var said struct {

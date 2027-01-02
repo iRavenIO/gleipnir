@@ -185,7 +185,9 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 - The result is brought before the end is told. While the installation does not answer, the run waits for that. When the base does not give the result for ten minutes, the run fails and its cause says so.
 - A stop or the time limit ends the program and keeps what it did. If the base does not take the stop for a minute, the run is deleted there, and its result with it.
 - A folder has to reach the cluster within the ten minutes in which the run must be made.
-- The output of a run on a cluster cannot be read yet in this version.
+- The output comes to the installation once a second, for all runs of the cluster in one call, and all of it before the end is told. It can be read while the run goes on and afterwards, under the same numbers.
+- While the installation does not answer, output waits in the memory of the controller: at most 8 MiB for a run and about 64 MiB for all. What is more waits in the base, which keeps the last 256 KiB of each stream while the program runs and not after its end. Output that nobody has any more is a gap with its size. So nothing is lost when the controller starts again while a program runs, unless the program wrote more than that meanwhile.
+- A run whose program never started, such as with an image that the cluster cannot pull, ends as `failed`, and the cause says so. The base waits five minutes for the start.
 
 **After a restore.** Write down the checkpoint that `gleipnir members list` prints, with every backup of the database. After an older database was put back:
 

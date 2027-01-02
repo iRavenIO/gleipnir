@@ -36,6 +36,8 @@ type Carrier interface {
 	// Output brings the output of a run to the installation while it runs, and over says that it has ended. It is done when the
 	// installation has all. lost says what of it is not kept.
 	Output(a Assignment, uid, id string, over bool) (lost string, done bool)
+	// Began tells of a run that ended whether its program was ever started.
+	Began(a Assignment, uid, id string) (began, known, done bool)
 	// Stop asks the base to end the program of a run and to keep its result. failed: it does not.
 	Stop(a Assignment, uid, id string) (failed bool)
 	// Forget ends all work for a run.
@@ -144,8 +146,23 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 		return w.end(ctx, a, End{State: domain.Interrupted, Cause: "The database of the cluster went back. The run was ended, and it is not known what it did."})
 	}
 	if end := endOf(r, a); end != nil {
-		if w.Files == nil || !ran(r) {
+		if w.Files == nil {
 			return w.end(ctx, a, *end)
+		}
+		if !ran(r) {
+			// A run that somebody ended, or that the cluster refused, has its cause already.
+			if end.State != domain.Interrupted || r.Status.ID == "" || a.Status.Ending != "" || r.Status.End == nil || r.Status.End.Reason == "time_limit" {
+				return w.end(ctx, a, *end)
+			}
+			began, known, done := w.Files.Began(a, r.Meta.UID, r.Status.ID)
+			switch {
+			case !done:
+				return a, nil
+			case known && !began:
+				return w.end(ctx, a, End{State: domain.Failed, Cause: neverBegan(r) + end.Cause})
+			case !known:
+				return w.end(ctx, a, *end)
+			}
 		}
 		lost, done := w.Files.Result(a, r.Meta.UID, r.Status.ID)
 		lostOutput, told := w.Files.Output(a, r.Meta.UID, r.Status.ID, true)
@@ -196,6 +213,15 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 // ran tells whether the program began. The base writes no start of a run that was over before it looked.
 func ran(r baseRun) bool {
 	return r.Status.StartedAt != nil || r.Status.End != nil && r.Status.End.Reason == "exited"
+}
+
+// neverBegan is the cause of a run whose program was never started. The base tells no reason for it.
+func neverBegan(r baseRun) string {
+	image := "its image"
+	if r.Status.Image.Name != "" {
+		image = "the image " + r.Status.Image.Name
+	}
+	return "The program never started: the cluster could not pull " + image + ", or had no room for the run. "
 }
 
 func timeCause(a Assignment) string {

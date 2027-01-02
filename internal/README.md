@@ -14,6 +14,7 @@ All Go code of Gleipnir except the program and the migrations. Go lets no other 
 | `placement` | which member has which run: the entries of the log, the state that they lead to, and who may write them |
 | `raftstore` | keeps the entries of the log, the term, the vote and the snapshots, as objects in the database of the cluster; it knows nothing of runs |
 | `kube` | reads and writes ConfigMaps, and objects of other kinds, through the API server of a cluster |
+| `output` | holds what a command wrote until it is kept, and cuts it into events; `follow` and `controller` use it |
 | `controller` | the part that runs in a cluster: makes the run of the base from an assignment, and follows it to its end |
 | `files` | where the files of a run lie in the object store, and the pieces that hold its output |
 | `archive` | unpacks a folder that a caller sent, by its rules |

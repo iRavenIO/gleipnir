@@ -55,6 +55,8 @@ type Base interface {
 	Program(ctx context.Context, id string, stdout, stderr uint64) (Program, error)
 	// Wrote reads in the log of a run that ended how many bytes its program wrote to each stream, if the log says so.
 	Wrote(ctx context.Context, id string) (bytes [2]int64, known bool, err error)
+	// Began reads in the log of a run that ended whether its program was ever started.
+	Began(ctx context.Context, id string) (bool, error)
 }
 
 // Files is the Carrier of a cluster. What it holds is gone with the process: the next one fetches and sends again, and both ends
@@ -102,6 +104,8 @@ type carried struct {
 	jobs   map[string]*job
 	folder BaseFolder
 	lost   string
+	// began says that the log of the base names the program.
+	began  bool
 	saying *saying
 	// over says that the run of the base has ended.
 	over bool

@@ -56,6 +56,15 @@ func (c *core) Wrote(_ context.Context, id string) (out [2]int64, known bool, er
 	return [2]int64{int64(len(p.wrote[0])), int64(len(p.wrote[1]))}, !p.silent, nil
 }
 
+func (c *core) Began(_ context.Context, id string) (bool, error) {
+	done, err := c.call(id)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	return c.program != nil, nil
+}
+
 func (n *connection) Allow(stream int, to uint64) error { n.allow[stream-1] = int(to); return nil }
 
 func (n *connection) Close() { close(n.closed) }
@@ -247,4 +256,33 @@ func TestController_ALotOfOutput(t *testing.T) {
 	got, gaps := c.output(me, id)
 	require.True(t, got == [2]string{text, "x"})
 	require.Empty(t, gaps)
+}
+
+// The base says the same of a program that never started and of one whose machine went away. Only its log tells them apart.
+func TestController_AProgramThatNeverStarted(t *testing.T) {
+	gone := fields{"state": "failed", "end": fields{"reason": "machine_lost"}, "image": fields{"name": "standard"},
+		"failure": fields{"code": "machine_lost", "message": "The machine was lost."}}
+	for name, one := range map[string]struct {
+		program      *writer
+		state, cause string
+	}{
+		"never": {nil, "failed", "The program never started: the cluster could not pull the image standard, or had no room for the run. " +
+			"The cluster ended the run: machine_lost: The machine was lost."},
+		"it did": {&writer{wrote: [2]string{"some", ""}, over: true}, "interrupted", "The cluster ended the run: machine_lost: The machine was lost."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, me := openCarrier(t)
+			c.core.set(func() { c.core.parts["patch"], c.core.program, c.core.fail = []byte("patch"), one.program, 2 })
+			id := c.ask(me, 1, long)[0]
+			c.until("the run is made", func() bool { return c.base(id) != nil })
+			c.says(id, gone)
+			c.until("the end", c.in(id, one.state))
+			_, cause := c.state(id)
+			require.Equal(t, one.cause, cause)
+			if one.program != nil {
+				got, _ := c.output(me, id)
+				require.Equal(t, one.program.wrote, got)
+			}
+		})
+	}
 }
