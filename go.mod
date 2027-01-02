@@ -6,10 +6,10 @@ require (
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/raft v1.8.0
-	github.com/iRavenIO/aviary/go/client v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/client v0.0.0-20270102171236-e535047d6482
 	github.com/iRavenIO/aviary/go/core v0.0.0
-	github.com/iRavenIO/aviary/go/link v0.0.0-20261227231157-080b8872fcd2
-	github.com/iRavenIO/aviary/go/record v0.1.1-0.20270102060449-1f84f0e3c8a8
+	github.com/iRavenIO/aviary/go/link v0.0.0-20270102171236-e535047d6482
+	github.com/iRavenIO/aviary/go/record v0.1.1-0.20270102171236-e535047d6482
 	github.com/iRavenIO/aviary/go/run v0.0.0
 	github.com/iRavenIO/odin v0.0.0-20270102122201-2bcf488a0ff4
 	github.com/iRavenIO/vor v0.0.0-20270102122232-d8636e0e343f
@@ -72,9 +72,9 @@ require (
 
 // The base has no releases yet. Its client names the other modules by a version that is only in its own tree.
 replace (
-	github.com/iRavenIO/aviary/go/client => github.com/iRavenIO/aviary/go/client v0.0.0-20261227231157-080b8872fcd2
-	github.com/iRavenIO/aviary/go/core => github.com/iRavenIO/aviary/go/core v0.0.0-20261227231157-080b8872fcd2
-	github.com/iRavenIO/aviary/go/record => github.com/iRavenIO/aviary/go/record v0.1.1-0.20270102060449-1f84f0e3c8a8
-	github.com/iRavenIO/aviary/go/recordsqlite => github.com/iRavenIO/aviary/go/recordsqlite v0.0.0-20261227231157-080b8872fcd2
-	github.com/iRavenIO/aviary/go/run => github.com/iRavenIO/aviary/go/run v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/client => github.com/iRavenIO/aviary/go/client v0.0.0-20270102171236-e535047d6482
+	github.com/iRavenIO/aviary/go/core => github.com/iRavenIO/aviary/go/core v0.0.0-20270102171236-e535047d6482
+	github.com/iRavenIO/aviary/go/record => github.com/iRavenIO/aviary/go/record v0.1.1-0.20270102171236-e535047d6482
+	github.com/iRavenIO/aviary/go/recordsqlite => github.com/iRavenIO/aviary/go/recordsqlite v0.0.0-20270102171236-e535047d6482
+	github.com/iRavenIO/aviary/go/run => github.com/iRavenIO/aviary/go/run v0.0.0-20270102171236-e535047d6482
 )

@@ -48,6 +48,8 @@ const (
 // Base is what the controller asks of the core of the base, in a session of its own.
 type Base interface {
 	SendInput(ctx context.Context, id, name string, input client.Input) error
+	// SendSecrets seals values to the gateway of a run. The base takes them only before the program begins.
+	SendSecrets(ctx context.Context, run client.Run, secrets []client.Secret, values map[string][]byte) error
 	Result(ctx context.Context, id string) (client.Result, error)
 	FetchPart(ctx context.Context, id string, part client.Part, to string) error
 	Stop(ctx context.Context, id string) (client.Run, error)

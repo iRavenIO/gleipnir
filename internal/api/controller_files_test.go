@@ -39,6 +39,23 @@ type core struct {
 	log  []client.Event
 	open bool
 	cut  int
+	// secrets are what the gateway of the run was given, and sealed the run that they were sealed to.
+	secrets map[string]string
+	asked   []client.Secret
+	sealed  string
+}
+
+func (c *core) SendSecrets(_ context.Context, to client.Run, secrets []client.Secret, values map[string][]byte) error {
+	done, err := c.call(to.ID)
+	if err != nil {
+		return err
+	}
+	defer done()
+	c.asked, c.sealed, c.secrets = secrets, to.RequestDigest(), map[string]string{}
+	for name, v := range values {
+		c.secrets[name] = string(v)
+	}
+	return nil
 }
 
 func (c *core) call(id string) (func(), error) {

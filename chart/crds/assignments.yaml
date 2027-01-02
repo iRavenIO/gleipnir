@@ -31,6 +31,7 @@ spec:
                     && self.command == oldSelf.command && self.timeSeconds == oldSelf.timeSeconds && self.makeBefore == oldSelf.makeBefore
                     && has(self.folder) == has(oldSelf.folder) && (!has(self.folder) || self.folder == oldSelf.folder)
                     && has(self.outputs) == has(oldSelf.outputs) && (!has(self.outputs) || self.outputs == oldSelf.outputs)
+                    && has(self.installation) == has(oldSelf.installation) && (!has(self.installation) || self.installation == oldSelf.installation)
                   message: only stop can change
                 - rule: "!has(oldSelf.stop) || (has(self.stop) && self.stop == oldSelf.stop)"
                   message: the first stop stands
@@ -60,6 +61,7 @@ spec:
                   type: array
                   maxItems: 100
                   items: {type: string, minLength: 1, maxLength: 4096}
+                installation: {type: string, minLength: 1, maxLength: 2048}
                 stop: {type: string, minLength: 1, maxLength: 2048}
             status:
               type: object

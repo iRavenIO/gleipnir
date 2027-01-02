@@ -13,7 +13,7 @@ object of the kind `Run` into pods. Of Gleipnir, the work of the controller runs
 
 It needs an arm64 machine with Docker, Go, git, kubectl, helm, jq, python3 and kind 0.24 or newer. It takes about twelve minutes on the
 standard arm64 runner of GitHub, where the workflow "Proof" runs it for a change of this folder or by hand. `KEEP=yes` leaves the
-cluster. It opens connections to one public address, `1.1.1.1:443`, because Aviary proves before each run that a box does not reach the
+cluster, and `ONLY` names the tests to run, as `go test -run` takes them. It opens connections to one public address, `1.1.1.1:443`, because Aviary proves before each run that a box does not reach the
 internet. `OUTSIDE` names another.
 
 ## What it shows
@@ -22,6 +22,7 @@ internet. `OUTSIDE` names another.
 2. A `Run` for `sh -c 'true'` ends as `completed`, had one box, and leaves no pod and no namespace.
 3. What happens when the state of a `Run` goes back.
 4. An `Assignment` ([`chart/crds`](../../chart/crds)) becomes a `Run` and gets its end: well, with a status, stopped, at its limit of time, and refused by name. Two copies that work by turns make one `Run`. Nothing of them is left.
+5. The gateway of a run takes the credential that the controller sealed to it, and the program starts. Its variables, its files and the objects of the cluster do not hold it. No call to an installation is made: the gateway trusts public authorities only, and the test has none.
 
 ## When the state of a run goes back
 
