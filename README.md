@@ -79,6 +79,10 @@ A program that starts runs by itself, such as a scheduler, can give a create an 
 
 `PUT /gleipnir/v1/origins/<id>/close` makes sure that no create that is still on its way begins a run. It answers the run if there is one. `GET /gleipnir/v1/runs?origin=<id>` finds the run. The id of an origin is a prefix and a ULID, and its time may not be older than eight days.
 
+## The events of a run
+
+The start and the end of every run are events on the queue. [docs/events.md](docs/events.md) lists their fields.
+
 ## A folder in, the changes out
 
 ```sh
