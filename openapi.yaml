@@ -486,6 +486,59 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Nothing" }
         "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/runs/{id}/{number}/calls:
+    post:
+      operationId: reportRunCalls
+      summary: For the member that has the run, tell which calls left it and which its gateway refused
+      description: >-
+        Before the end of the run is told. after and read are numbers of records in the log of the cluster: calls are those of the records
+        between them, and nothing is kept unless after is the last record that is known. So calls that come twice are counted once. A call
+        without after and read changes nothing and answers what is known.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [after, read]
+              properties:
+                after: { type: integer, minimum: 0 }
+                read: { type: integer, minimum: 0 }
+                calls:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [minute, count]
+                    properties:
+                      minute: { type: integer, description: the minutes since 1970 until the calls ended }
+                      host: { type: string, maxLength: 253, description: not for refused calls }
+                      refused: { type: boolean, default: false }
+                      rule: { type: string, maxLength: 128, description: the rule of the gateway that decided }
+                      count: { type: integer, minimum: 1 }
+                      failed: { type: integer, minimum: 0, default: 0, description: how many had no answer or an error as the answer }
+                      bytes_up: { type: integer, minimum: 0, default: 0 }
+                      bytes_down: { type: integer, minimum: 0, default: 0 }
+                seal: { type: string, pattern: "^[0-9a-f]{64}$", description: "the SHA-256 of the last seal under the log, when the log was read to its end. Nothing is taken after it" }
+      responses:
+        "200":
+          description: what is known now
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [read]
+                properties:
+                  read: { type: integer, description: the last record of the log that is known }
+                  over: { type: boolean, description: "the member does not have the run under this number, or the run has ended" }
+        "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/runs/{id}/{number}/state:
     post:
       operationId: reportRunState

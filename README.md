@@ -83,6 +83,34 @@ A program that starts runs by itself, such as a scheduler, can give a create an 
 
 The start and the end of every run are events on the queue. [docs/events.md](docs/events.md) lists their fields.
 
+## What the ledger gets
+
+Where the installation has Vör, the ledger of Odin, the service `api` tells it of runs:
+
+| Record | When | What is in it |
+|---|---|---|
+| `call` | after, one for each run, host and minute | how many calls left the run, how many failed, bytes up and down, the rule that let them out, the member that counted them |
+| `call.refused` | after, one for each run, rule and minute | how many calls the gateway refused |
+| `run.started` | after, together with the end | who or what the run was for, its level, the time of its start |
+| `run.ended` | after | how it ended, the exit status, the times, the level, how many calls were sent and refused, a hash of the cause, and `log_seal_sha256` |
+| `level.lowered` | before and after | the run, the level that it asked for and got, the administrator who allowed it |
+
+- No record holds a command, output, a path of a call or an address that was refused.
+- The cluster's gateway writes each call into a sealed log that the program cannot reach, and the controller counts from there. `log_seal_sha256` is the hash of the last seal under that log. Without it the log did not come to its end, and there can have been more calls.
+- At most 200 hosts and rules are told apart in a minute. What is more is counted together, without a name.
+- `run.started` and `run.ended` have the form that Vör gives them. The start is told with the end, so Vör shows a run only once it is over.
+- A run at a lower level than it asked for is not made when that cannot be recorded: `503 act_not_recorded`. Everything else waits in the database while Vör cannot take it.
+- A copy that dies between a record and its note leaves that record to another copy, which sends it again with the same `source_id`.
+
+Each copy of `api` is a sender of its own and needs:
+
+1. a folder of its own that outlives it and that the user of the program can write: `ODIN_VOR_DIR`, or `/var/lib/odin/vor`;
+2. a key with the scope `vor.send` in a file: `ODIN_VOR_TOKEN_FILE`, or `/var/run/odin/vor.token`;
+3. `ODIN_VOR_URL`, when Vör is not reached at `ODIN_BASE_URL`;
+4. somebody who approves the sender `gleipnir` in Vör.
+
+Up to `gleipnir.ledger.waiting` (100,000) records wait in the folder.
+
 ## A folder in, the changes out
 
 ```sh

@@ -288,6 +288,25 @@ func (i *Installation) events(ctx context.Context, runs []toldRun) ([]keptRun, e
 	return out.Runs, nil
 }
 
+// toldCalls are the calls of a run in the records of its log behind After and up to Read. Without both it asks what was read.
+type toldCalls struct {
+	After int64          `json:"after"`
+	Read  int64          `json:"read"`
+	Calls []domain.Calls `json:"calls,omitempty"`
+	// Seal is there when the log is at its end.
+	Seal string `json:"seal,omitempty"`
+}
+
+type readCalls struct {
+	Read int64 `json:"read"`
+	Over bool  `json:"over"`
+}
+
+// calls tells of the calls of a run, and gives the record up to which they are known.
+func (i *Installation) calls(ctx context.Context, run, number string, t toldCalls) (out readCalls, err error) {
+	return out, i.call(ctx, "POST", at(run, number, "calls"), t, &out)
+}
+
 func (i *Installation) started(ctx context.Context, run, number string) error {
 	return i.call(ctx, "POST", at(run, number, "started"), nil, nil)
 }

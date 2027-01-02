@@ -7,6 +7,7 @@ import (
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
+	"github.com/iRavenIO/gleipnir/internal/ledger"
 	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/authz"
@@ -48,6 +49,8 @@ type Handlers struct {
 		Text(name string) string
 		Map(name string) map[string]string
 	}
+	// Ledger tells of runs at a lower level.
+	Ledger ledger.Ledger
 }
 
 // Routes registers the routes.
@@ -77,6 +80,7 @@ func (h *Handlers) Routes(rt *authz.Router) {
 		"GET /gleipnir/member/v1/runs/{id}/{number}/needs":                    h.needs,
 		"GET /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}":     h.folderPiece,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/started":                 h.started,
+		"POST /gleipnir/member/v1/runs/{id}/{number}/calls":                   h.calls,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/state":                   h.report,
 		"PUT /gleipnir/member/v1/runs/{id}/{number}/result/{part}/{position}": h.resultPiece,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/result/{part}":           h.resultWhole,

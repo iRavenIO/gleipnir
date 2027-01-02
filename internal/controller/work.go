@@ -36,6 +36,8 @@ type Carrier interface {
 	// Output brings the output of a run to the installation while it runs, and over says that it has ended. It is done when the
 	// installation has all. lost says what of it is not kept.
 	Output(a Assignment, uid, id string, over bool) (lost string, done bool)
+	// Calls follows the calls that leave a run until its log is at its end and the installation has all of them.
+	Calls(a Assignment, uid, id string) (done bool)
 	// Began tells of a run that ended whether its program was ever started.
 	Began(a Assignment, uid, id string) (began, known, done bool)
 	// Stop asks the base to end the program of a run and to keep its result. failed: it does not.
@@ -166,7 +168,7 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 		}
 		lost, done := w.Files.Result(a, r.Meta.UID, r.Status.ID)
 		lostOutput, told := w.Files.Output(a, r.Meta.UID, r.Status.ID, true)
-		if !done || !told {
+		if counted := w.Files.Calls(a, r.Meta.UID, r.Status.ID); !done || !told || !counted {
 			return a, nil
 		}
 		if lost != "" && end.State == domain.Completed {
@@ -196,6 +198,7 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 	}
 	if w.Files != nil && r.Status.ID != "" {
 		w.Files.Output(a, r.Meta.UID, r.Status.ID, false)
+		w.Files.Calls(a, r.Meta.UID, r.Status.ID)
 	}
 	if a.Spec.Folder != nil && next.Ending == "" && r.Status.State == "waiting" {
 		w.Files.Bring(a, r.Meta.UID, r.Status.ID)

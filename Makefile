@@ -3,7 +3,7 @@
 VERSION ?= 0.0.0
 
 # The tests of what keeps a run from starting twice. They run on the stand-in and on the real database.
-PLACEMENTS = ^Test(Take|Placed|PlaceInside|Restored|MemberRuns|MemberResult|MemberEvents|Report|Speak_One|Writes|AskStop|Follow_RunsOf|Follow_AnotherNumber|Follow_PlacedTooLate|MoveOld|Child|Origin|Events|Create_AParent|Stop_TakesTheChildren|Follow_ChildrenEnd)
+PLACEMENTS = ^Test(Take|Placed|PlaceInside|Restored|MemberRuns|MemberResult|MemberEvents|Report|Speak_One|Writes|AskStop|Follow_RunsOf|Follow_AnotherNumber|Follow_PlacedTooLate|MoveOld|Child|Origin|Events|Create_AParent|Stop_TakesTheChildren|Follow_ChildrenEnd|MemberCalls|Controller_TheCalls|Recorder)
 
 build:
 	go build ./...
@@ -25,7 +25,7 @@ test:
 itest:
 	go test -v -timeout 30m -tags=integration,fakeplace ./...
 	@echo "The rules of the placements again, on the real rqlite:"
-	GLEIPNIR_TEST_RQLITE=1 go test -v -count=1 -p 1 -timeout 30m -tags=integration -run '$(PLACEMENTS)' ./internal/store ./internal/api ./internal/follow ./internal/tell
+	GLEIPNIR_TEST_RQLITE=1 go test -v -count=1 -p 1 -timeout 30m -tags=integration -run '$(PLACEMENTS)' ./internal/store ./internal/api ./internal/follow ./internal/tell ./internal/ledger
 
 # A cluster of kind with the programs of the base. It needs an arm64 machine with Docker.
 proof:

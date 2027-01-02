@@ -53,6 +53,9 @@ type Base interface {
 	Stop(ctx context.Context, id string) (client.Run, error)
 	// Program attaches to the program of a run, behind so many bytes of its output and of its error output.
 	Program(ctx context.Context, id string, stdout, stderr uint64) (Program, error)
+	Get(ctx context.Context, id string) (client.Run, error)
+	// Events gives the log of a run behind a record, and what comes, until the run ends.
+	Events(ctx context.Context, id string, after int64, take func(client.Event) error) error
 	// Wrote reads in the log of a run that ended how many bytes its program wrote to each stream, if the log says so.
 	Wrote(ctx context.Context, id string) (bytes [2]int64, known bool, err error)
 	// Began reads in the log of a run that ended whether its program was ever started.

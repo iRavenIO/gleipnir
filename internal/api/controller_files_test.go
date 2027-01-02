@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -34,6 +35,10 @@ type core struct {
 	stop          context.CancelFunc
 	// program is what the run writes. Without one, its output is over at once.
 	program *writer
+	// log is what the gateway of the run wrote down. While open is set more can come, and cut breaks the connection after that many events.
+	log  []client.Event
+	open bool
+	cut  int
 }
 
 func (c *core) call(id string) (func(), error) {
@@ -102,6 +107,56 @@ func (c *core) Stop(_ context.Context, id string) (client.Run, error) {
 	defer done()
 	c.stopped++
 	return client.Run{}, nil
+}
+
+func (c *core) Get(_ context.Context, id string) (client.Run, error) {
+	done, err := c.call(id)
+	if err != nil {
+		return client.Run{}, err
+	}
+	defer done()
+	return client.Run{}, nil
+}
+
+func (c *core) Events(ctx context.Context, id string, after int64, take func(client.Event) error) error {
+	for next := 0; ; {
+		done, err := c.call(id)
+		if err != nil {
+			return err
+		}
+		more, open := c.log[next:], c.open
+		next = len(c.log)
+		done()
+		for _, e := range more {
+			if e.Kind == "record" && e.Seq <= after {
+				continue
+			}
+			if err := take(e); err != nil {
+				return err
+			}
+			if c.broken() {
+				return errors.New("the connection broke")
+			}
+		}
+		if !open {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+func (c *core) broken() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cut == 0 {
+		return false
+	}
+	c.cut--
+	return c.cut == 0
 }
 
 func (c *core) set(change func()) {

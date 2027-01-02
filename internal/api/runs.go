@@ -127,10 +127,17 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 			bound = []string{at.ID}
 		}
 		id := ids.New("run")
-		made, err := h.Store.Create(r.Context(), domain.Run{ID: id, Origin: in.Origin, Owner: owner, Kind: in.Kind, Parent: parent, GivenLevel: level, Image: in.Image,
-			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound}, key, hash)
+		run := domain.Run{ID: id, Origin: in.Origin, Owner: owner, Kind: in.Kind, Parent: parent, GivenLevel: level, Image: in.Image,
+			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound}
+		made, err := h.Ledger.Lowered(r.Context(), run, func() (domain.Run, error) {
+			made, err := h.Store.Create(r.Context(), run, key, hash)
+			if err != nil {
+				return made, fault(err)
+			}
+			return made, nil
+		})
 		if err != nil {
-			return fault(err)
+			return err
 		}
 		if first = &made; in.Origin != nil && made.ID != id {
 			status = http.StatusOK
