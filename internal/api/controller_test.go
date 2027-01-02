@@ -47,7 +47,8 @@ func openCluster(t *testing.T) *cluster {
 	c := &cluster{clusters: openClusters(t), stores: placement.Memory(0)}
 	c.kube = kubetest.New(t, c.clock)
 	c.kube.Set("/apis/aviary.iraven.io/v1alpha1/clusterpolicies/aviary",
-		fields{"spec": fields{"levels": []any{fields{"name": "container"}}, "images": []any{fields{"name": "standard"}}}})
+		fields{"spec": fields{"levels": []any{fields{"name": "container"}}, "images": []any{fields{"name": "standard"}}},
+			"status": fields{"levels": []any{"container"}, "maxRuns": 2}})
 	c.kube.Set(secretPath, fields{"metadata": fields{"name": ctl.SecretName}})
 	c.kube.Set(memberPath, fields{"metadata": fields{"name": ctl.MemberName}, "spec": fields{"address": "a.example.com:8443"}})
 	c.start()
@@ -83,7 +84,7 @@ func (c *cluster) start() {
 	}
 	require.Equal(c.t, c.entry.ID, me.ID)
 	api.Key, c.key = me.Key, me.Key
-	c.now = &ctl.Controller{Member: me.ID, Trust: me.Trust, Room: 2, Home: "test", Remember: me.Remember, API: api,
+	c.now = &ctl.Controller{Member: me.ID, Trust: me.Trust, Room: 5, Home: "test", Remember: me.Remember, API: api,
 		Work:   &ctl.Work{Kube: c.kube.Pod().Client, Clock: c.clock, Name: "controller"},
 		Stores: func(context.Context, uint64) (placement.Stores, error) { return c.stores, nil },
 		Space:  func(string) string { return space }, Spaces: func() []string { return []string{space} }}
@@ -157,7 +158,9 @@ func TestController_FromTheQueueToTheEnd(t *testing.T) {
 	c.says(made[0], fields{"state": "completed", "end": fields{"reason": "exited", "exitStatus": 0}})
 	c.until("it ends", c.in(made[0], "completed"))
 	require.Equal(t, []string{"queued", "preparing", "starting", "running", "ending", "completed"}, c.states(made[0]))
+	ended := c.clock.Now()
 	c.until("the next gets its room", func() bool { return c.base(made[2]) != nil })
+	require.Greater(t, c.clock.Now().Sub(ended), 7*time.Second, "the base still counts the one that ended")
 	require.Equal(t, "ended", c.placementOf(made[0]))
 
 	// The owner stops one. The cause is that of the installation.
