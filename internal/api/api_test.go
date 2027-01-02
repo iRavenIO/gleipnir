@@ -237,6 +237,17 @@ func TestKey_WhoseRunsTheyAre(t *testing.T) {
 	status, _ = b.call(alone, "POST", at+"/stop", "", "")
 	require.Equal(t, 200, status)
 
+	// The runs of a key with a client are the client's, so the next key of the client has them too, and another client does not.
+	client := map[string]any{"client": ids.New("kcl")}
+	status, r = b.call(b.issuer.KeyWith(t, client, scopes...), "POST", runs, "a", hi)
+	require.Equal(t, 201, status)
+	require.Equal(t, client["client"], r["owner"])
+	at = runs + "/" + r["id"].(string)
+	status, _ = b.call(b.issuer.KeyWith(t, client, scopes...), "GET", at, "", "")
+	require.Equal(t, 200, status)
+	b.refused("not_found", 404, b.issuer.KeyWith(t, map[string]any{"client": ids.New("kcl")}, scopes...), "GET", at, "", "")
+	b.refused("not_found", 404, alone, "GET", at, "", "")
+
 	// A key that names a user: the runs are the user's, and the user's role decides.
 	acting := b.issuer.Key(t, append(scopes, "act_for_user")...)
 	admin, plain := ids.New("usr"), ids.New("usr")

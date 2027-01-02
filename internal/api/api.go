@@ -96,8 +96,9 @@ func (h *Handlers) Routes(rt *authz.Router) {
 	rt.Handle("GET /gleipnir/v1/runs/{id}/result/{path...}", h.resultPart, authz.Rule{Permission: MayRead, Run: true})
 }
 
-// owner is whom the runs of a caller belong to: the user, or the key itself when it acts for nobody. A key that acts for
-// a user opens no more than the user's role does. A run belongs to whom its parent belongs to.
+// owner is whom the runs of a caller belong to: the user, or the client of a key that acts for nobody, which outlives the key. A key
+// without a client stands for itself. A key that acts for a user opens no more than the user's role does. A run belongs to whom its
+// parent belongs to.
 func owner(r *http.Request, permission string) (string, error) {
 	c := credential.From(r.Context())
 	switch {
@@ -105,6 +106,8 @@ func owner(r *http.Request, permission string) (string, error) {
 		return c.User, nil
 	case c.Kind == credential.User && c.User != "":
 		return c.User, nil
+	case c.Kind == credential.Key && c.User == "" && c.Client != "":
+		return c.Client, nil
 	case c.Kind == credential.Key && c.User == "" && c.Key != "":
 		return c.Key, nil
 	case c.Kind == credential.Key && c.User != "" && authz.RoleHolds(c.ActingRole, permission):

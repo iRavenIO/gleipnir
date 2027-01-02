@@ -1025,7 +1025,7 @@ components:
       additionalProperties: false
       properties:
         id: { type: string, pattern: "^run_" }
-        owner: { type: string, description: "the id of the user, or of the key when it acts for nobody" }
+        owner: { type: string, description: "the id of the user, or of the client of a key that acts for nobody; of the key itself when it has no client" }
         origin: { $ref: "#/components/schemas/Origin" }
         parent: { type: string, pattern: "^run_", description: "the run that started this one; only then is this field here" }
         kind: { type: string, enum: [command] }
