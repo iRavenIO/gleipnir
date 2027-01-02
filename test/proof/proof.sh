@@ -190,7 +190,7 @@ kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificat
 # The pods reach the machine of the test under this address.
 HOST_ADDRESS="$(docker network inspect kind | jq -r '.[0].IPAM.Config[].Gateway | select(. != null and contains("."))')" CONTROLLER_IMAGE="$address/gleipnir:proof" \
   CLUSTER_SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" CLUSTER_CA="$work/ca.crt" \
-  CLUSTER_TOKEN="$work/token" go test -v -count=1 -timeout 75m -tags=proof ./controller
+  CLUSTER_TOKEN="$work/token" go test -v -count=1 -timeout 75m -tags=proof -run "${ONLY:-.}" ./controller
 kubectl -n gleipnir get members.gleipnir.iraven.io,pods
 for _ in $(seq 60); do
   left="$(kubectl get pods -A -l aviary.iraven.io/wall=machine --no-headers 2>/dev/null)"

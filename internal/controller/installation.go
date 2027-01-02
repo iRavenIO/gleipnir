@@ -201,12 +201,26 @@ type needs struct {
 	Workspace []struct {
 		Bytes int64 `json:"bytes"`
 	} `json:"workspace"`
+	// Installation is there for a run whose program may call the installation.
+	Installation string `json:"installation"`
 }
 
 func at(run, number, what string) string { return "runs/" + run + "/" + number + "/" + what }
 
 func (i *Installation) needs(ctx context.Context, run, number string) (out needs, err error) {
 	return out, i.call(ctx, "GET", at(run, number, "needs"), nil, &out)
+}
+
+// credential gives the token with which the program of a run calls the installation. It is never written down.
+func (i *Installation) credential(ctx context.Context, run, number string) (token string, err error) {
+	var out struct {
+		Token string `json:"token"`
+	}
+	err = i.call(ctx, "POST", at(run, number, "credential"), nil, &out)
+	if err == nil && out.Token == "" {
+		err = errBroke
+	}
+	return out.Token, err
 }
 
 // folderPiece writes one piece of the folder to w.

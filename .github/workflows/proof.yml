@@ -4,6 +4,10 @@ name: Proof
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "the tests to run, as go test -run takes them; empty for all"
+        type: string
   pull_request:
     paths: [test/proof/**, chart/**, internal/controller/**, internal/kube/**, cmd/gleipnir/controller.go, Dockerfile, .github/workflows/proof.yml]
 
@@ -29,3 +33,5 @@ jobs:
           cache: false
       - run: go install sigs.k8s.io/kind@v0.33.0
       - run: make proof
+        env:
+          ONLY: ${{ inputs.only }}
