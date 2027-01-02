@@ -125,6 +125,8 @@ func (w *world) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&in)
 	}
 	switch path := r.URL.Path; {
+	case w.rights == nil && r.Header.Get("Impersonate-User") != "" && !strings.HasSuffix(path, "/selfsubjectrulesreviews"):
+		refused(out, http.StatusForbidden, "the account may do nothing")
 	case path == "/version":
 		answer(out, fields{"gitVersion": "v1.35.0"})
 	case path == "/apis/"+aviary+"/"+version || path == "/apis/"+gleipnir+"/"+version:
@@ -354,7 +356,10 @@ func TestCheck_WithoutTheCharts(t *testing.T) {
 	k := w.checker(true)
 	k.settle = time.Millisecond
 	r := k.Run(t.Context())
-	require.Subset(t, r.Refused(), []string{"kinds", "levels", "images", "keys", "rules of Aviary", "rule of Gleipnir", "rights of the controller"})
+	require.Subset(t, r.Refused(), []string{"kinds", "levels", "images", "keys", "rules of Aviary", "rule of Gleipnir", "rights of the controller", "rights of an owner"})
+	for _, l := range r.Lines {
+		require.NotContains(t, l.Say, "still there", "nothing was made")
+	}
 	w.nothingLeft()
 
 	k = w.checker(true)

@@ -185,14 +185,16 @@ func (c *Checker) clear(ctx context.Context) error {
 func (c *Checker) owner(ctx context.Context) {
 	const rule, name = "rule of Gleipnir", "rights of an owner"
 	err := c.clear(ctx)
-	if err == nil {
+	tried := err == nil
+	if tried {
 		err = c.Owners.Make(ctx, c.Space)
 	}
 	defer func() {
 		// What is left is removed also when the check itself was told to end.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*goneWithin)
 		defer cancel()
-		if c.clear(ctx) != nil {
+		// An account that may not remove anything was not let make anything either.
+		if c.clear(ctx) != nil && tried {
 			c.warn("namespace of the check", "The namespace %s is still there. The next check removes it.", c.Space)
 		}
 	}()
