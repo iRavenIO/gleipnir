@@ -12,13 +12,20 @@ paths:
       summary: Create a run (gleipnir.run.create)
       description: The same Idempotency-Key with the same request gives the first run and starts nothing. With another request it is refused with 409. A run may call this with its own credential. The new run is then its child, with the same owner, and ends with it. The keys of a run are its own. A child starts no run, 409 run_depth, and has never more than its parent, 403 wider_than_parent with the name of the field. 409 parent_ended once the parent has ended, is to stop or has no time left.
       parameters:
-        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, pattern: "^[!-~]{1,128}$" } }
+        - { name: Idempotency-Key, in: header, required: false, description: "required, but for a create with an origin, which has none", schema: { type: string, pattern: "^[!-~]{1,128}$" } }
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/NewRun" }
       responses:
+        "200":
+          description: the run that the origin has already, whatever this create asks for
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
         "201":
           description: the run, in the queue or, for a repeat, as it is now
           headers:
@@ -32,6 +39,7 @@ paths:
       summary: The caller's own runs, the newest first (gleipnir.run.read)
       parameters:
         - { name: parent, in: query, required: false, description: "only the runs that this run started; a run that calls sees no others", schema: { type: string, pattern: "^run_" } }
+        - { name: origin, in: query, required: false, description: "only the run of this origin, for a key that gleipnir.origin.clients names; the other parameters then change nothing", schema: { type: string, maxLength: 200 } }
         - { name: cursor, in: query, required: false, schema: { type: string } }
         - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
@@ -46,6 +54,27 @@ paths:
                 properties:
                   runs: { type: array, items: { $ref: "#/components/schemas/Run" } }
                   next_cursor: { type: [string, "null"] }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/v1/origins/{id}/close:
+    put:
+      operationId: closeOrigin
+      summary: Make sure that no create with this origin begins a run any more (gleipnir.run.create, of a key that gleipnir.origin.clients names)
+      description: It can be sent again. A run that the origin has already goes on, and is the answer. A closed origin is kept for 30 days. Errors are 403 origin_not_allowed and 409 origin_too_early.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, maxLength: 200 } }
+      responses:
+        "200":
+          description: the run that the origin has, or that it is closed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                minProperties: 1
+                maxProperties: 1
+                properties:
+                  closed: { type: boolean, const: true }
+                  run: { $ref: "#/components/schemas/Run" }
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/runs/{id}:
     get:
@@ -511,6 +540,19 @@ components:
         place: { type: string, description: the id of a place; without it the first one }
         inputs: { $ref: "#/components/schemas/Inputs" }
         outputs: { $ref: "#/components/schemas/Outputs" }
+        origin: { $ref: "#/components/schemas/Origin" }
+    Origin:
+      type: object
+      required: [id]
+      additionalProperties: false
+      description: "For what a program starts a run. One origin gives one run. Only a key whose client the setting gleipnir.origin.clients names may give one: 403 origin_not_allowed. 409 origin_too_old, origin_too_early and origin_closed"
+      properties:
+        product: { type: string, readOnly: true, description: "the program, by the setting; a create that sends it is refused" }
+        id: { type: string, maxLength: 200, description: "an id with a prefix and a ULID, whose time is not older than eight days" }
+        schedule: { type: string, maxLength: 200 }
+        version: { type: integer, format: int64, minimum: 0 }
+        confirmed_by: { type: string, maxLength: 200 }
+        what_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
     Inputs:
       type: object
       description: what the run waits for before it starts
@@ -834,6 +876,7 @@ components:
       properties:
         id: { type: string, pattern: "^run_" }
         owner: { type: string, description: "the id of the user, or of the key when it acts for nobody" }
+        origin: { $ref: "#/components/schemas/Origin" }
         parent: { type: string, pattern: "^run_", description: "the run that started this one; only then is this field here" }
         kind: { type: string, enum: [command] }
         level: { type: string, enum: [normal, isolated], description: the level at which it runs }

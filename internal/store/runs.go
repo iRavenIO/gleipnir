@@ -9,7 +9,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
-const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, ''), COALESCE(parent, '') FROM gleipnir_runs"
+const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, ''), COALESCE(parent, ''), COALESCE(origin, '') FROM gleipnir_runs"
 
 const ended = "('completed', 'failed', 'interrupted')"
 
@@ -21,9 +21,9 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 	out := []domain.Run{}
 	for rows.Next() {
 		var r domain.Run
-		var command, limits, inputs, outputs, state, bound string
+		var command, limits, inputs, outputs, state, bound, origin string
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Kind, &r.Level, &r.Image, &command, &limits, &r.Place, &inputs, &outputs, &state, &r.Cause,
-			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &bound, &r.Asked, &r.LoweredBy, &r.Parent); err != nil {
+			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &bound, &r.Asked, &r.LoweredBy, &r.Parent, &origin); err != nil {
 			return nil, err
 		}
 		r.State = domain.State(state)
@@ -31,13 +31,18 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 			json.Unmarshal([]byte(inputs), &r.Inputs), json.Unmarshal([]byte(outputs), &r.Outputs), json.Unmarshal([]byte(bound), &r.Bound)); err != nil {
 			return nil, err
 		}
+		if origin != "" {
+			if err := json.Unmarshal([]byte(origin), &r.Origin); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, r)
 	}
 	return out, nil
 }
 
 // Create puts a run into the queue. The same key with the same hash gives the run that is there. A parent that has ended or is to
-// stop starts nothing.
+// stop starts nothing. A run with an origin has no key: the origin gives the run that it has, whatever that one was asked for.
 func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (domain.Run, error) {
 	if r.Outputs == nil {
 		r.Outputs = []string{}
@@ -54,17 +59,42 @@ func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (dom
 		r.Asked = r.Level
 	}
 	now := s.now()
-	if _, err := s.DB.Exec(ctx,
+	var stmts []rq.Stmt
+	var origin *string
+	// A run is written only if its origin is free or its own.
+	free, of := "", []any{}
+	if o := r.Origin; o != nil {
+		text, err := json.Marshal(o)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		origin, key = orNull(string(text)), originKey(*o)
+		stmts = append(stmts, s.takeOrigin(r.ID, *o))
+		free, of = " AND EXISTS (SELECT 1 FROM gleipnir_origins WHERE tenant_id = ? AND product = ? AND id = ? AND run_id = ?)", []any{s.Tenant, o.Product, o.ID, r.ID}
+	}
+	if _, err := s.DB.Exec(ctx, append(stmts,
 		rq.Stmt{SQL: "INSERT INTO gleipnir_runs (id, owner, kind, level, image, command, limits, inputs, outputs, place, state, idempotency_key, request_hash," +
-			" tenant_id, created_at, updated_at, bound, level_asked, level_lowered_by, parent, marks) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json_array(json(?))" +
-			" WHERE ? = '' OR EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND owner = ? AND id = ? AND stop_asked_at IS NULL AND state NOT IN " + ended + ")" +
+			" tenant_id, created_at, updated_at, bound, level_asked, level_lowered_by, parent, origin, marks) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json_array(json(?))" +
+			" WHERE (? = '' OR EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND owner = ? AND id = ? AND stop_asked_at IS NULL AND state NOT IN " + ended + "))" + free +
 			" ON CONFLICT DO NOTHING",
-			Args: []any{r.ID, r.Owner, r.Kind, r.Level, r.Image, texts[0], texts[1], texts[2], texts[3], r.Place, string(domain.Queued),
-				key, hash, s.Tenant, now, now, texts[4], r.Asked, orNull(r.LoweredBy), orNull(r.Parent),
+			Args: append([]any{r.ID, r.Owner, r.Kind, r.Level, r.Image, texts[0], texts[1], texts[2], texts[3], r.Place, string(domain.Queued),
+				key, hash, s.Tenant, now, now, texts[4], r.Asked, orNull(r.LoweredBy), orNull(r.Parent), origin,
 				mark{Position: 1, At: now, State: string(domain.Queued), Level: r.Level, Asked: r.Asked, LoweredBy: r.LoweredBy}.text(),
-				r.Parent, s.Tenant, r.Owner, r.Parent}},
-	); err != nil {
+				r.Parent, s.Tenant, r.Owner, r.Parent}, of...)},
+	)...); err != nil {
 		return domain.Run{}, err
+	}
+	if r.Origin != nil {
+		there, closed, err := s.ByOrigin(ctx, *r.Origin)
+		switch {
+		case err != nil:
+			return domain.Run{}, err
+		case closed:
+			return domain.Run{}, ErrOriginClosed
+		case there == nil:
+			return domain.Run{}, errors.New("store: the origin that was taken is not there")
+		}
+		return *there, nil
 	}
 	first, err := s.ByKey(ctx, r.Owner, key, hash)
 	if err == nil && first == nil && r.Parent != "" {
