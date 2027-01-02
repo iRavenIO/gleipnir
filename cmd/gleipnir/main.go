@@ -28,9 +28,9 @@ func main() {
 	case command == "version":
 		fmt.Println(version.Release)
 		return
-	case command == "controller" || command == app.Migrate || slices.Contains(app.Services, command):
+	case command == "controller" || command == app.Migrate || command == app.NewListKey || slices.Contains(app.Services, command):
 	default:
-		fmt.Fprintln(os.Stderr, "usage: gleipnir api|follow|controller|migrate|members|version")
+		fmt.Fprintln(os.Stderr, "usage: gleipnir api|follow|controller|migrate|new-list-key|members|version")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)

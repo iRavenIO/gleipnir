@@ -32,6 +32,8 @@ type Member struct {
 	Free, Round, Term, ListVersion, LogHead *int64
 	Checked, Alarm                          *string
 	AlarmAt                                 *int64
+	// NextKey is a public key that the member asks for, with the signature of the one it has, or nil.
+	NextKey, NextKeySignature *string
 }
 
 // AddWord keeps the hash of a new word.
@@ -66,7 +68,7 @@ func (s *Store) Join(ctx context.Context, word string, m Member, keyHash string)
 
 func (s *Store) members(ctx context.Context, sql string, args ...any) ([]Member, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, kind, state, address, vote, public_key, core_pin, tags_measured, tags_stated, tags_granted," +
-		" protocol, version, last_call, created_at, free, round, term, list_version, log_head, checked, alarm, alarm_at, levels, serve_below, COALESCE(serve_below_by, ''), COALESCE(images, 'null') FROM gleipnir_members" + sql, Args: args})
+		" protocol, version, last_call, created_at, free, round, term, list_version, log_head, checked, alarm, alarm_at, levels, serve_below, COALESCE(serve_below_by, ''), COALESCE(images, 'null'), next_key, next_key_signature FROM gleipnir_members" + sql, Args: args})
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +79,7 @@ func (s *Store) members(ctx context.Context, sql string, args ...any) ([]Member,
 		var vote int64
 		if err := rows.Scan(&m.ID, &m.Kind, &state, &m.Address, &vote, &m.PublicKey, &pin, &measured, &stated, &granted,
 			&m.Protocol, &m.Version, &m.LastCall, &m.CreatedAt,
-			&m.Free, &m.Round, &m.Term, &m.ListVersion, &m.LogHead, &m.Checked, &m.Alarm, &m.AlarmAt, &levels, &m.ServeBelow, &m.ServeBelowBy, &images); err != nil {
+			&m.Free, &m.Round, &m.Term, &m.ListVersion, &m.LogHead, &m.Checked, &m.Alarm, &m.AlarmAt, &levels, &m.ServeBelow, &m.ServeBelowBy, &images, &m.NextKey, &m.NextKeySignature); err != nil {
 			return nil, err
 		}
 		m.State, m.Vote = members.State(state), vote == 1
@@ -201,10 +203,11 @@ func (s *Store) AddChange(ctx context.Context, c members.Signed, by string, l me
 		if e.Vote {
 			vote = 1
 		}
-		stmts = append(stmts, rq.Stmt{SQL: "UPDATE gleipnir_members SET state = ?, address = ?, vote = ?, tags_granted = ?, levels = ?, updated_at = ?," +
+		stmts = append(stmts, rq.Stmt{SQL: "UPDATE gleipnir_members SET next_key = NULLIF(next_key, ?), next_key_signature = CASE WHEN next_key = ? THEN NULL ELSE next_key_signature END," +
+			" public_key = ?, state = ?, address = ?, vote = ?, tags_granted = ?, levels = ?, updated_at = ?," +
 			" serve_below_by = CASE WHEN ? = '' THEN NULL WHEN serve_below = ? THEN serve_below_by ELSE ? END, serve_below = ?" +
 			" WHERE tenant_id = ? AND id = ?" + newest,
-			Args: []any{string(e.State), e.Address, vote, string(tags), string(levels), now, e.ServeBelow, e.ServeBelow, by, e.ServeBelow, s.Tenant, e.ID, s.Tenant, c.Signature}})
+			Args: []any{e.PublicKey, e.PublicKey, e.PublicKey, string(e.State), e.Address, vote, string(tags), string(levels), now, e.ServeBelow, e.ServeBelow, by, e.ServeBelow, s.Tenant, e.ID, s.Tenant, c.Signature}})
 	}
 	if _, err := s.DB.Exec(ctx, stmts...); err != nil {
 		return false, err

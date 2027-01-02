@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/placement"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/testkit"
@@ -343,4 +344,16 @@ func TestMake_OnlyWithTheWordOfTheLeader(t *testing.T) {
 		require.Nil(t, b.base())
 		require.Equal(t, 1, b.server.Issued())
 	})
+}
+
+// What an administrator signed counts before the setting of the cluster.
+func TestPatience_OfTheList(t *testing.T) {
+	c := &Controller{}
+	require.Equal(t, UsualPatience, c.leads().set)
+	c.Patience = time.Hour
+	require.Equal(t, time.Hour, c.leads().set)
+	c.list = &members.List{}
+	require.Equal(t, time.Hour, c.leads().set)
+	c.list.Patience = 5400
+	require.Equal(t, 90*time.Minute, c.leads().set)
 }

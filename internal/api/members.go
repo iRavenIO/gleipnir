@@ -41,13 +41,16 @@ type member struct {
 	CreatedAt string        `json:"created_at"`
 	LastCall  *string       `json:"last_call"`
 	// What the member says of itself.
-	Free        *int64          `json:"free"`
-	Round       *int64          `json:"round"`
-	Term        *int64          `json:"term"`
-	ListVersion *int64          `json:"list_version"`
-	LogHead     *int64          `json:"log_head"`
-	Check       json.RawMessage `json:"check"`
-	Alarm       *string         `json:"alarm"`
+	Free        *int64 `json:"free"`
+	Round       *int64 `json:"round"`
+	Term        *int64 `json:"term"`
+	ListVersion *int64 `json:"list_version"`
+	// NextKey is the public key that the member asks for.
+	NextKey          *string         `json:"next_key"`
+	NextKeySignature *string         `json:"next_key_signature"`
+	LogHead          *int64          `json:"log_head"`
+	Check            json.RawMessage `json:"check"`
+	Alarm            *string         `json:"alarm"`
 	// What runs get here. Note says it in words where a run may get less than it asks for.
 	Levels       []string `json:"levels"`
 	Images       []string `json:"images"`
@@ -61,6 +64,8 @@ type member struct {
 const servedBelow = "Runs that ask for a machine of their own share the node's kernel here."
 
 type membership struct {
+	// ListKey is the thumbprint of the key that signs the list, for the file of the keys.
+	ListKey *string          `json:"list_key"`
 	Version int64            `json:"version"`
 	Round   int64            `json:"round"`
 	Members []member         `json:"members"`
@@ -83,6 +88,9 @@ func (h *Handlers) listMembers(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	out := membership{Members: []member{}, Changes: []members.Signed{}}
+	if out.ListKey, err = h.listKey(r); err != nil {
+		return err
+	}
 	if h.Members != nil {
 		list, err := h.Members.List(r.Context())
 		if err != nil {
@@ -99,7 +107,7 @@ func (h *Handlers) listMembers(w http.ResponseWriter, r *http.Request) error {
 			Tags: tags{m.Measured, m.Stated, m.Tags}, Protocol: m.Protocol, Version: m.Version, CreatedAt: moment(m.CreatedAt),
 			LastCall: momentOr(m.LastCall), Free: m.Free, Round: m.Round, Term: m.Term, ListVersion: m.ListVersion, LogHead: m.LogHead,
 			Alarm: m.Alarm, AlarmAt: momentOr(m.AlarmAt), Levels: m.Levels, ServeBelow: m.ServeBelow,
-			Images: domain.Offer{Images: m.Images}.ImageNames()}
+			Images: domain.Offer{Images: m.Images}.ImageNames(), NextKey: m.NextKey, NextKeySignature: m.NextKeySignature}
 		if m.ServeBelow != "" {
 			v.ServeBelowBy, v.Note = &m.ServeBelowBy, servedBelow
 		}

@@ -62,6 +62,10 @@ func prepare(t *testing.T) *setup {
 	store := stack.Cache()
 	s.issuer = testkit.NewIssuer(t, store, clock.System{})
 	installed(t, store)
+	// The tables are new, so the head of an earlier key would say that the database was put back.
+	forget := func() { require.NoError(t, store.Del(context.Background(), "gleipnir:live:members")) }
+	forget()
+	t.Cleanup(forget)
 	s.program = filepath.Join(t.TempDir(), "gleipnir")
 	out, err := exec.Command("go", "build", "-tags=fakeplace", "-o", s.program, "../../cmd/gleipnir").CombinedOutput()
 	require.NoError(t, err, string(out))
@@ -158,11 +162,19 @@ type service struct {
 	read chan struct{}
 }
 
+// account is the file with the token of an account of the development stack.
+func (s *setup) account(variable string) string {
+	s.t.Helper()
+	return filepath.Join(filepath.Dir(s.stack.KeyServiceTokenFile()), filepath.Base(s.stack.Var(variable)))
+}
+
 // start runs a service and returns once it says that it is ready.
 func (s *setup) start(name string) *service {
 	s.t.Helper()
 	v := &service{cmd: exec.Command(s.program, name), public: freeAddress(s.t), internal: freeAddress(s.t)}
-	v.cmd.Env = append(slices.Clone(s.env), "ODIN_HTTP_ADDR="+v.public, "ODIN_INTERNAL_ADDR="+v.internal)
+	// Each service has the rights of its own account at the key service.
+	account := map[string]string{"api": "DEV_GLEIPNIR_TOKEN_FILE", "follow": "DEV_GLEIPNIR_FOLLOW_TOKEN_FILE"}[name]
+	v.cmd.Env = append(slices.Clone(s.env), "ODIN_KEYSERVICE_TOKEN_FILE="+s.account(account), "ODIN_HTTP_ADDR="+v.public, "ODIN_INTERNAL_ADDR="+v.internal)
 	pipe, err := v.cmd.StdoutPipe()
 	require.NoError(s.t, err)
 	v.cmd.Stderr = &v.faults
@@ -305,7 +317,7 @@ func TestMigrate_TwiceIsSame(t *testing.T) {
 	s := prepare(t)
 	s.migrate()
 	first := s.read(tables)
-	require.Len(t, first, 13)
+	require.Len(t, first, 18)
 	s.migrate()
 	require.Equal(t, first, s.read(tables))
 }

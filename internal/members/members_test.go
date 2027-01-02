@@ -182,7 +182,7 @@ func TestNext_Refuses(t *testing.T) {
 	w.refused(Rule("key_used"), w.sign(Change{Members: []Entry{gone(a), b}}, nil))
 	changed := a
 	changed.PublicKey = unknown
-	refuse("public_key", changed)
+	refuse("old_key_signature", changed)
 	changed = a
 	changed.CorePin = []string{strings.Repeat("d", 44)}
 	refuse("core_pin", changed)

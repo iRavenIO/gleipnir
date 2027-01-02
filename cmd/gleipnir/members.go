@@ -37,6 +37,12 @@ const membersUsage = `usage: gleipnir members <what>
                              says which levels the member offers from now on, and whether a run that asks for a
                              machine of its own may run in an ordinary pod where the member has none
   gone <id>                  the member is refused from now on, for ever
+  rekey <id> --fingerprint <as printed at the cluster>
+                             gives the member the new key that it asks for, signed with its old one
+  patience <duration>        says how long a member goes on without a leader, from 10m to 24h
+  list-key                   shows the key of the installation that signs the list, for the trust file
+  list-key <thumbprint>      names the key that signs the list from now on
+  looked                     says that you looked at the members after the database was put back
   round                      begins a new round for the member that stands
   administrators <key> ...   names the public keys that may sign from now on
 
@@ -51,6 +57,7 @@ GLEIPNIR_KEY_FILE    the key of the administrator; beside it, in <file>.seen, st
 const (
 	destroyed = "the old cluster is destroyed"
 	shared    = "runs share the kernel"
+	looked    = "these are the members"
 )
 
 var errUsage = errors.New("usage")
@@ -84,6 +91,8 @@ func (a *administrator) run(ctx context.Context, args []string) error {
 	case "levels":
 		f.Func("level", "", func(l string) error { o.levels = append(o.levels, l); return nil })
 		f.StringVar(&o.serveBelow, "serve-below", "", "")
+	case "rekey":
+		f.StringVar(&o.fingerprint, "fingerprint", "", "")
 	case "gone", "round":
 		f.BoolVar(&o.destroyed, "old-is-destroyed", false, "")
 	}
@@ -96,7 +105,10 @@ func (a *administrator) run(ctx context.Context, args []string) error {
 	if f.Parse(args[names:]) != nil || f.NArg() > 0 {
 		return errUsage
 	}
-	want := map[string]int{"key": 1, "list": 0, "word": 0, "confirm": 1, "drain": 1, "resume": 1, "levels": 1, "gone": 1, "round": 0}
+	want := map[string]int{"key": 1, "list": 0, "word": 0, "confirm": 1, "drain": 1, "resume": 1, "levels": 1, "gone": 1, "round": 0, "rekey": 1, "patience": 1, "looked": 0}
+	if what == "list-key" && names < 2 {
+		want[what] = names
+	}
 	if n, known := want[what]; what != "administrators" && (!known || n != names) || what == "administrators" && names == 0 {
 		return errUsage
 	}
@@ -105,6 +117,10 @@ func (a *administrator) run(ctx context.Context, args []string) error {
 		return a.makeKey(o.names[0])
 	case "word":
 		return a.word(ctx)
+	case "list-key":
+		if names == 0 {
+			return a.listKey(ctx)
+		}
 	}
 	return a.change(ctx, what, o)
 }
@@ -172,6 +188,9 @@ type row struct {
 	CorePin   []string      `json:"core_pin"`
 	Version   string        `json:"version"`
 	LastCall  *string       `json:"last_call"`
+	// NextKey is the key that the member asks for.
+	NextKey          *string `json:"next_key"`
+	NextKeySignature *string `json:"next_key_signature"`
 }
 
 func (a *administrator) change(ctx context.Context, what string, o options) error {
@@ -267,6 +286,37 @@ func (a *administrator) change(ctx context.Context, what string, o options) erro
 		id, c.NewRound = list.Voter, true
 	case "administrators":
 		c.Administrators = o.names
+	case "rekey":
+		id = o.names[0]
+		e, err := standing(list, id)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(now.Members, func(m row) bool { return m.ID == id })
+		if i < 0 || now.Members[i].NextKey == nil || now.Members[i].NextKeySignature == nil {
+			return errors.New("this member asks for no new key")
+		}
+		e.PublicKey, e.KeySignature = *now.Members[i].NextKey, *now.Members[i].NextKeySignature
+		if o.fingerprint != trust.Fingerprint(e.PublicKey, e.CorePin) {
+			return errors.New("the fingerprint is not the one of the new key. Either it was not copied whole, or somebody stands between the cluster and the installation. Nothing was signed")
+		}
+		c.Members = append(c.Members, e)
+	case "patience":
+		d, err := time.ParseDuration(o.names[0])
+		if err != nil || d%time.Second != 0 {
+			return errUsage
+		}
+		c.Patience = int64(d / time.Second)
+	case "list-key":
+		c.ListKey = o.names[0]
+	case "looked":
+		if err := a.show(now.Members, list); err != nil {
+			return err
+		}
+		if err := a.typed("These are the members. Make the changes that came after the backup first, and begin with gone.", looked); err != nil {
+			return err
+		}
+		c.Looked = true
 	}
 	if c.Round, err = list.RoundAfter(c); err != nil {
 		return err
@@ -411,6 +461,9 @@ func (a *administrator) show(rows []row, l members.List) error {
 		} else if m.Kind == "cluster" && m.State != members.Pending {
 			state, note = "not signed", ", though the installation says "+string(m.State)
 		}
+		if m.NextKey != nil {
+			note += ", asks for a new key"
+		}
 		last := "never"
 		if m.LastCall != nil {
 			last = *m.LastCall
@@ -418,6 +471,21 @@ func (a *administrator) show(rows []row, l members.List) error {
 		fmt.Fprintf(&b, "%s  %s%s, address %q, version %q, last call %s\n", m.ID, state, note, m.Address, m.Version, last)
 	}
 	_, err := io.WriteString(a.out, b.String())
+	return err
+}
+
+// listKey shows the key that signs the list. It needs no trust file, since its answer belongs into that file.
+func (a *administrator) listKey(ctx context.Context) error {
+	var now struct {
+		ListKey *string `json:"list_key"`
+	}
+	if err := a.call(ctx, "GET", "/gleipnir/v1/members", nil, &now); err != nil {
+		return err
+	}
+	if now.ListKey == nil || !members.ListKeyAllowed(*now.ListKey) {
+		return errors.New("the installation has made no key for the list yet. The service follow makes it when it starts")
+	}
+	_, err := fmt.Fprintf(a.out, "\"list_key\":%q\nCompare it with the line members.list_key in the log of the service follow.\n", *now.ListKey)
 	return err
 }
 

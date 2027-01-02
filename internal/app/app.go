@@ -255,6 +255,14 @@ func Run(ctx context.Context, command string) error {
 		logx.Event(ctx, "migrate.rqlite", logx.Count(len(applied)))
 		return nil
 	}
+	if command == NewListKey {
+		print, err := p.newListKey(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Println(print)
+		return err
+	}
 	return p.serve(ctx)
 }
 
@@ -428,6 +436,11 @@ func (p *program) serve(ctx context.Context) error {
 	}
 	if p.service == serviceFollow {
 		// It answers nobody, so it stops at once when it is told to.
+		work.Go(func() {
+			if until(following, lookEvery, ready.Load) {
+				p.notarize(following)
+			}
+		})
 		work.Go(func() {
 			// Before the settings are read there is no object store, and a run that needs it would fail.
 			if until(following, lookEvery, p.settings.Ready) {

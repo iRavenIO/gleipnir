@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
 	"slices"
@@ -48,6 +49,9 @@ type Entry struct {
 	Levels []string `json:"levels,omitempty"`
 	// ServeBelow is the level at which a run is served that asks for a higher one than Levels has, or empty for none.
 	ServeBelow string `json:"serve_below,omitempty"`
+	// KeySignature is the word of the key that the member had until now, when PublicKey is another one: SignKey. The list
+	// does not keep it.
+	KeySignature string `json:"key_signature,omitempty"`
 }
 
 // Offers are the levels that the member offers.
@@ -83,7 +87,19 @@ type Change struct {
 	OldIsDestroyed bool `json:"old_is_destroyed,omitempty"`
 	// Administrators, if there are any, take the place of the keys that could sign until now.
 	Administrators []string `json:"administrators,omitempty"`
+	// ListKey, if there is one, takes the place of the key that signed the list until now.
+	ListKey string `json:"list_key,omitempty"`
+	// Patience is how many seconds a member goes on without a leader, from now on.
+	Patience int64 `json:"patience,omitempty"`
+	// Looked says that the administrator looked at the members after the database was put back.
+	Looked bool `json:"looked,omitempty"`
 }
+
+// The bounds of a patience, in seconds.
+const (
+	LeastPatience = 10 * 60
+	MostPatience  = 24 * 60 * 60
+)
 
 // Signed is a change as it was signed, byte for byte.
 type Signed struct {
@@ -125,15 +141,23 @@ type List struct {
 	Voter          string
 	Members        map[string]Entry
 	Administrators []string
+	// ListKey is the thumbprint of the key that signs the list.
+	ListKey string
+	// Patience is in seconds, or 0 while no change named one.
+	Patience int64
+	// Looked is the version of the last change with a look at the members.
+	Looked int64
 	// Digest names all the changes up to this one.
 	Digest       string
 	installation string
 	checkpoint   *Checkpoint
+	// keys names the member that had each public key ever, so that none comes back.
+	keys map[string]string
 }
 
 // Start is the list before the first change.
 func (t Trust) Start() List {
-	return List{Members: map[string]Entry{}, Administrators: t.Administrators, installation: t.Installation, checkpoint: t.Checkpoint}
+	return List{Members: map[string]Entry{}, Administrators: t.Administrators, ListKey: t.ListKey, keys: map[string]string{}, installation: t.Installation, checkpoint: t.Checkpoint}
 }
 
 // Confirmed gives the entry of a member that may call and get work.
@@ -192,11 +216,11 @@ func (l List) with(c Change) (List, error) {
 
 func (l List) after(c Change) (List, error) {
 	next := List{Version: c.Version, Round: l.Round, Members: map[string]Entry{}, Administrators: l.Administrators,
-		installation: l.installation, checkpoint: l.checkpoint}
+		ListKey: l.ListKey, Patience: l.Patience, Looked: l.Looked, installation: l.installation, checkpoint: l.checkpoint, keys: maps.Clone(l.keys)}
 	for id, e := range l.Members {
 		next.Members[id] = e
 	}
-	if len(c.Members) == 0 && !c.NewRound && c.Administrators == nil {
+	if len(c.Members) == 0 && !c.NewRound && c.Administrators == nil && c.ListKey == "" && c.Patience == 0 && !c.Looked {
 		return l, Rule("empty")
 	}
 	if c.Administrators != nil {
@@ -204,6 +228,21 @@ func (l List) after(c Change) (List, error) {
 			return l, Rule("administrators")
 		}
 		next.Administrators = c.Administrators
+	}
+	if c.ListKey != "" {
+		if !ListKeyAllowed(c.ListKey) {
+			return l, Rule("list_key")
+		}
+		next.ListKey = c.ListKey
+	}
+	if c.Looked {
+		next.Looked = c.Version
+	}
+	if c.Patience != 0 {
+		if c.Patience < LeastPatience || c.Patience > MostPatience {
+			return l, Rule("patience")
+		}
+		next.Patience = c.Patience
 	}
 	seen := map[string]bool{}
 	for _, e := range c.Members {
@@ -214,24 +253,33 @@ func (l List) after(c Change) (List, error) {
 		if err := l.allowed(e); err != nil {
 			return l, err
 		}
-		next.Members[e.ID] = e
-	}
-	standing := 0
-	keys := map[string]bool{}
-	for id, e := range next.Members {
-		if keys[e.PublicKey] {
+		// A key that a member had before is not its key again either.
+		if of, used := next.keys[e.PublicKey]; used && (of != e.ID || e.PublicKey != l.Members[e.ID].PublicKey) {
 			return l, Rule("key_used")
 		}
-		keys[e.PublicKey] = true
+		next.keys[e.PublicKey] = e.ID
+		e.KeySignature = ""
+		next.Members[e.ID] = e
+	}
+	standing, votes := 0, 0
+	for id, e := range next.Members {
 		if e.counts() {
 			standing++
 		}
 		if e.Vote {
 			next.Voter = id
+			votes++
 		}
 	}
-	if standing > 1 {
-		return l, ErrSecond
+	var even error
+	if votes > 0 && votes%2 == 0 {
+		even = Rule("even_votes")
+	}
+	switch {
+	case standing > 1:
+		return l, errors.Join(ErrSecond, even)
+	case even != nil:
+		return l, even
 	}
 	switch {
 	case next.Voter != "" && next.Voter != l.Voter:
@@ -275,11 +323,13 @@ func (l List) allowed(e Entry) error {
 	}
 	before, there := l.Members[e.ID]
 	switch {
+	case e.KeySignature != "" && (!there || before.PublicKey == e.PublicKey):
+		return Rule("old_key_signature")
 	case !there:
 	case before.State == Gone:
 		return Rule("member_gone")
-	case before.PublicKey != e.PublicKey:
-		return Rule("public_key")
+	case before.PublicKey != e.PublicKey && !KeySigned(l.installation, e.ID, before.PublicKey, e.PublicKey, e.KeySignature):
+		return Rule("old_key_signature")
 	case !slices.Equal(before.CorePin, e.CorePin):
 		return Rule("core_pin")
 	}

@@ -11,5 +11,7 @@ func init() {
 	errs.Register("change_not_signed", 403, "The change is not signed by a known administrator.")
 	errs.Register("change_too_late", 409, "The members have changed since this change was made.")
 	errs.Register("change_refused", 400, "The change breaks a rule.")
+	errs.Register("list_not_signed", 503, "No list of the members is signed yet, or none for this member.")
+	errs.Register("key_not_signed", 403, "The new key is not signed with the key that the member has.")
 	errs.Register("one_member_only", 409, "Another cluster is a member, and this version works with one.")
 }
