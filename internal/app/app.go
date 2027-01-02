@@ -19,6 +19,7 @@ import (
 
 	root "github.com/iRavenIO/gleipnir"
 	"github.com/iRavenIO/gleipnir/internal/api"
+	"github.com/iRavenIO/gleipnir/internal/cred"
 	"github.com/iRavenIO/gleipnir/internal/follow"
 	"github.com/iRavenIO/gleipnir/internal/ledger"
 	"github.com/iRavenIO/gleipnir/internal/members"
@@ -57,6 +58,8 @@ const (
 	finishIn   = 25 * time.Second
 
 	membersEvery = 30 * time.Second
+
+	credentialsEvery = 30 * time.Second
 
 	lookEvery  = 500 * time.Millisecond
 	tellEvery  = time.Second
@@ -157,6 +160,7 @@ type program struct {
 	cache    cache.Client
 	queue    *queue.Conn
 	settings *settings.Set
+	keys     *sealer.Sealer
 	files    *objects
 	install  *install.Reader
 	place    place.Place
@@ -188,7 +192,7 @@ func (p *program) open() (err error) {
 	if err != nil {
 		return err
 	}
-	p.settings = root.Settings().OpenWith(keys)
+	p.settings, p.keys = root.Settings().OpenWith(keys), keys
 	p.files = &objects{settings: p.settings, tenant: p.tenant}
 	if p.service == serviceAPI {
 		p.teller, err = tellvor.New(tellvor.Options{Service: product, Dir: p.vorDir, Address: cmp.Or(p.vorURL, p.baseURL), Audience: p.baseURL,
@@ -268,6 +272,26 @@ func (p *program) store() *store.Store {
 	return &store.Store{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
 }
 
+// credentials keeps those of the runs that reach the installation.
+func (p *program) credentials() *cred.Keeper {
+	return &cred.Keeper{Keys: p.keys, Table: p.store(), Tenant: p.tenant, Heimdall: cred.Heimdall{Base: p.baseURL,
+		Key: func(ctx context.Context) ([]byte, error) {
+			key, err := p.settings.Secret(ctx, root.KeySetting)
+			if errors.Is(err, settings.ErrNotSet) {
+				return nil, nil
+			}
+			return key, err
+		}}}
+}
+
+// reached is the address of the installation for a program in a cluster.
+func (p *program) reached() string {
+	if a := p.settings.Text(root.AddressSetting); a != "" {
+		return strings.TrimRight(a, "/")
+	}
+	return strings.TrimRight(p.baseURL, "/")
+}
+
 // directory is nil without the keys of the administrators.
 func (p *program) directory() *members.Directory {
 	if p.trust == nil {
@@ -285,7 +309,8 @@ func (p *program) router() *authz.Router {
 		Verifier:     credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{}),
 	})
 	if p.service == serviceAPI {
-		(&api.Handlers{Store: p.store(), Files: p.files, Members: p.directory(), Settings: p.settings, Ledger: p.ledger()}).Routes(rt)
+		(&api.Handlers{Store: p.store(), Files: p.files, Members: p.directory(), Settings: p.settings, Ledger: p.ledger(),
+			Credentials: p.credentials(), Address: p.reached}).Routes(rt)
 	}
 	return rt
 }
@@ -393,6 +418,11 @@ func (p *program) serve(ctx context.Context) error {
 		work.Go(func() {
 			if until(background, lookEvery, p.settings.Ready) {
 				(&ledger.Recorder{Store: p.store(), Ledger: p.ledger(), Cache: p.cache, Copy: id, Every: tellEvery, After: checkEvery}).Run(background)
+			}
+		})
+		work.Go(func() {
+			if until(background, lookEvery, p.settings.Ready) {
+				p.credentials().Run(background, credentialsEvery)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -33,8 +34,8 @@ func fault(err error) error {
 }
 
 // request reads the body of a create into in, and gives its idempotency key and the hash of what it asks for. A create with an
-// origin has no key.
-func request(r *http.Request, in *domain.Request) (key, hash string, err error) {
+// origin has no key. child tells that another run makes the create.
+func request(r *http.Request, in *domain.Request, child bool) (key, hash string, err error) {
 	key = r.Header.Get("Idempotency-Key")
 	if key != "" && !domain.ValidKey(key) {
 		return "", "", httpx.Invalid("Idempotency-Key")
@@ -45,7 +46,11 @@ func request(r *http.Request, in *domain.Request) (key, hash string, err error) 
 	if (key == "") != (in.Origin != nil) {
 		return "", "", httpx.Invalid("Idempotency-Key")
 	}
-	same, err := json.Marshal(in)
+	asks := *in
+	if asks.Limits.TimeSeconds == noTime && !child {
+		asks.Limits.TimeSeconds = domain.DefaultTime
+	}
+	same, err := json.Marshal(asks)
 	sum := sha256.Sum256(same)
 	return key, hex.EncodeToString(sum[:]), err
 }
@@ -55,15 +60,12 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	in := domain.Request{Limits: domain.Limits{TimeSeconds: domain.DefaultTime}}
+	in := domain.Request{Limits: domain.Limits{TimeSeconds: noTime}}
 	by, err := h.starter(r, owner)
 	if err != nil {
 		return err
 	}
-	if by != nil {
-		in.Limits.TimeSeconds = noTime
-	}
-	key, hash, err := request(r, &in)
+	key, hash, err := request(r, &in, by != nil)
 	if err != nil {
 		return err
 	}
@@ -77,6 +79,12 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 		}
 		if in.Limits.TimeSeconds == noTime {
 			in.Limits.TimeSeconds = min(domain.DefaultTime, left)
+		}
+	}
+	if in.Limits.TimeSeconds == noTime {
+		in.Limits.TimeSeconds = domain.DefaultTime
+		if len(in.Scopes) > 0 {
+			in.Limits.TimeSeconds = domain.MostReachTime
 		}
 	}
 	if field := in.Check(); field != "" {
@@ -127,15 +135,24 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 			bound = []string{at.ID}
 		}
 		id := ids.New("run")
+		has, err := h.begin(r, id, in.Scopes, at)
+		if err != nil {
+			return err
+		}
 		run := domain.Run{ID: id, Origin: in.Origin, Owner: owner, Kind: in.Kind, Parent: parent, GivenLevel: level, Image: in.Image,
-			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound}
+			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound, Scopes: in.Scopes}
 		made, err := h.Ledger.Lowered(r.Context(), run, func() (domain.Run, error) {
-			made, err := h.Store.Create(r.Context(), run, key, hash)
+			made, err := h.Store.Create(r.Context(), run, key, hash, has...)
 			if err != nil {
 				return made, fault(err)
 			}
 			return made, nil
 		})
+		if len(has) > 0 && (err != nil || made.ID != id) {
+			// Another create with the same key was first. A store that did not answer may still have the run: then its credential is
+			// gone, and the run ends with that cause.
+			h.Credentials.End(context.WithoutCancel(r.Context()), id)
+		}
 		if err != nil {
 			return err
 		}
@@ -147,7 +164,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, status, show(*first))
 }
 
-// noTime stands for the time limit of a run that names none, while the hash of its request is made. No limit is as small.
+// noTime stands for the time limit of a run that names none. No limit is as small.
 const noTime = math.MinInt64
 
 // starter gives the run that makes the call with its own credential, or nil for every other caller.

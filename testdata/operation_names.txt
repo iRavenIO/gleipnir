@@ -16,6 +16,7 @@ POST /gleipnir/member/v1/join joinAsMember
 POST /gleipnir/member/v1/placed reportPlacements
 POST /gleipnir/member/v1/restored reportRestored
 POST /gleipnir/member/v1/runs/{id}/{number}/calls reportRunCalls
+POST /gleipnir/member/v1/runs/{id}/{number}/credential handRunCredential
 POST /gleipnir/member/v1/runs/{id}/{number}/result/{part} completePlacedRunResult
 POST /gleipnir/member/v1/runs/{id}/{number}/started reportRunStarted
 POST /gleipnir/member/v1/runs/{id}/{number}/state reportRunState

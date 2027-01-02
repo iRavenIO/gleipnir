@@ -442,7 +442,7 @@ paths:
     get:
       operationId: getPlacedRunNeeds
       summary: For the member that has the run, fetch what it needs
-      description: "It may be asked again until started is called. The run must be made within ten minutes of the last answer. Keys are not part of it yet."
+      description: "It may be asked again until started is called. The run must be made within ten minutes of the last answer. The credential of a run with scopes is fetched by its own call."
       parameters:
         - { $ref: "#/components/parameters/Id" }
         - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
@@ -453,6 +453,28 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Needs" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/runs/{id}/{number}/credential:
+    post:
+      operationId: handRunCredential
+      summary: For the member that has the run, the credential of its program
+      description: "After the needs were fetched, and until the program runs. Each call renews it. The member sends it sealed to the gateway of the run and keeps it nowhere. 404 for a run without scopes, 409 run_started, 409 credential_ended, 503 credential_unavailable"
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      responses:
+        "200":
+          description: the credential
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expires_in]
+                additionalProperties: false
+                properties:
+                  token: { type: string }
+                  expires_in: { type: integer, description: the seconds until it ends }
         "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}:
     get:
@@ -660,7 +682,13 @@ components:
         place: { type: string, description: the id of a place; without it the first one }
         inputs: { $ref: "#/components/schemas/Inputs" }
         outputs: { $ref: "#/components/schemas/Outputs" }
+        scopes: { $ref: "#/components/schemas/Scopes" }
         origin: { $ref: "#/components/schemas/Origin" }
+    Scopes:
+      type: array
+      maxItems: 100
+      items: { type: string }
+      description: "what the program may do in the installation, for the user who starts the run. Its calls to the address of the installation get a credential with these scopes on the way, and the program never has it. Only a run on a cluster, started with the token of a user, can have them, and its time limit is at most 3300 seconds, which is then also the default. 403 scopes_refused, 503 credential_unavailable"
     Origin:
       type: object
       required: [id]
@@ -916,6 +944,7 @@ components:
               position: { type: integer, description: the place of its first byte in the folder }
               bytes: { type: integer }
               sha256: { type: string }
+        installation: { type: string, description: "the address at which the program finds the installation. It is there only for a run that has a credential" }
     MemberRuns:
       type: object
       required: [runs, next_cursor]
@@ -1008,6 +1037,7 @@ components:
         place: { type: string, pattern: "^mem_" }
         inputs: { $ref: "#/components/schemas/Inputs" }
         outputs: { $ref: "#/components/schemas/Outputs" }
+        scopes: { $ref: "#/components/schemas/Scopes" }
         state: { $ref: "#/components/schemas/State" }
         cause: { type: [string, "null"], description: one sentence that says why the run ended }
         created_at: { type: string, format: date-time }
