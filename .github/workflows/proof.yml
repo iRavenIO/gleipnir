@@ -9,7 +9,7 @@ on:
         description: "the tests to run, as go test -run takes them; empty for all"
         type: string
   pull_request:
-    paths: [test/proof/**, chart/**, internal/controller/**, internal/kube/**, cmd/gleipnir/controller.go, Dockerfile, .github/workflows/proof.yml]
+    paths: [test/proof/**, chart/**, internal/controller/**, internal/kube/**, cmd/gleipnir/controller.go, cmd/gleipnir/check.go, internal/place/check.go, Dockerfile, .github/workflows/proof.yml]
 
 permissions:
   contents: read

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/controller/owners"
 	"github.com/iRavenIO/gleipnir/internal/kubetest"
 	"github.com/iRavenIO/gleipnir/internal/members"
+	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/placement"
 	"github.com/iRavenIO/odin/pkg/rq"
 )
@@ -458,4 +460,47 @@ func TestController_Drain(t *testing.T) {
 	m["spec"].(fields)["drain"] = false
 	c.kube.Set(memberPath, m)
 	c.until("the second is made", func() bool { return c.base(second) != nil })
+}
+
+// A cluster whose check refuses it gets no work, a caller is told so, and it goes on once the check is good.
+func TestController_APlaceThatIsNotReady(t *testing.T) {
+	c := openCluster(t)
+	me := c.person()
+	c.confirm()
+	lacks := place.Check{Store: place.StoreEtcd, Lines: []place.Line{{Name: "network rules", State: place.Missing, Refuses: true, Say: "no"}}}
+	hold, found := make(chan struct{}), make(chan place.Check, 1)
+	c.now.Check = func(context.Context) place.Check { <-hold; return <-found }
+	early := c.ask(me, 1, long)[0]
+	c.until("it leads", func() bool { return c.shows("leads") == true })
+	for range 30 {
+		c.turn()
+	}
+	require.Nil(t, c.base(early), "nothing is taken before the first check")
+
+	close(hold)
+	found <- lacks
+	c.until("it is shown", func() bool { return fmt.Sprint(c.shows("missing")) == "[network rules]" })
+	c.clock.Add(time.Minute)
+	said := func() string {
+		is, err := c.store.Checked(t.Context(), c.entry.ID)
+		require.NoError(t, err)
+		return is
+	}
+	c.until("the installation knows", func() bool { return strings.Contains(said(), "network rules") })
+	status, out := c.call(me, "POST", "/gleipnir/v1/runs", "a-key-of-its-own", long)
+	require.Equal(t, []any{409, "place_not_ready"}, []any{status, out["error"].(map[string]any)["code"]})
+	require.Nil(t, c.base(early))
+
+	found <- place.Check{Store: place.StoreKineSQLite}
+	c.clock.Add(5 * time.Minute)
+	before := c.clock.Now()
+	c.until("the run is made", func() bool { return c.base(early) != nil })
+	require.Less(t, c.clock.Now().Sub(before), 30*time.Minute, "a place that was refused is looked at again soon")
+	require.Empty(t, c.shows("missing"))
+	require.Contains(t, c.shows("tags"), "gleipnir.iraven.io/store=kine-sqlite")
+	c.clock.Add(time.Minute)
+	c.until("the installation knows that it is good", func() bool { return strings.Contains(said(), place.StoreKineSQLite) })
+	// The login of before has ended meanwhile.
+	status, _ = c.call(c.person(), "POST", "/gleipnir/v1/runs", "a-key-of-its-own", long)
+	require.Equal(t, 201, status)
 }

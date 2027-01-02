@@ -292,6 +292,22 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 - While the installation does not answer, output waits in the memory of the controller: at most 8 MiB for a run and about 64 MiB for all. What is more waits in the base, which keeps the last 256 KiB of each stream while the program runs and not after its end. Output that nobody has any more is a gap with its size. So nothing is lost when the controller starts again while a program runs, unless the program wrote more than that meanwhile.
 - A run whose program never started, such as with an image that the cluster cannot pull, ends as `failed`, and the cause says so. The base waits five minutes for the start.
 
+**The check of a place.** `gleipnir check-place` tells the administrator of a cluster all that is missing there, in one run. It uses the kubeconfig at hand and needs the rights of an administrator.
+
+```sh
+gleipnir check-place --before-install --image <the image of Aviary's system>   # what the cluster itself must bring
+gleipnir check-place                                                           # also what the two charts brought
+```
+
+- Each line is `ok`, `missing` or `not checked`, with one sentence that says what to do. The command fails when something is missing without which no run is sent there.
+- It looks at the nodes, the database of the cluster, a service mesh, the network rules, the kinds and the policy of Aviary, the admission rules of both charts, and the rights of the controller and of an owner.
+- The admission rules are tried: the check asks for things that they must refuse, and nothing of that is made.
+- It makes two namespaces, `gl-thecheckofthecommand` and `gleipnir-network-check`, and removes them. After a check that was killed, the next one removes them. Run one at a time.
+- The controller looks at its own cluster when it starts, every hour, and every five minutes while something is missing. It may make no pod, so it does not try the network rules. It also cannot list the namespaces, so only the command sees the mark of a mesh on the namespace of a run.
+- While the last check refuses the place, the controller takes no run in, and a new run gets `409 place_not_ready`. Runs that were placed go on. `kubectl get members.gleipnir.iraven.io` names what is missing, and `GET /gleipnir/v1/members` shows the whole check.
+- The check becomes the tag `gleipnir.iraven.io/store`: `etcd`, `kine-sqlite`, `kine-other` or `unknown`.
+- It does not see the version of Kata Containers or of runc, whether Secrets are encrypted at rest, or what the audit log writes.
+
 **After a restore.** Write down the checkpoint that `gleipnir members list` prints, with every backup of the database. After an older database was put back:
 
 1. Start `api` again, and leave `follow` stopped. An `api` that ran on remembers the longer list and refuses the shorter one, so until then the command shows only an error 500.

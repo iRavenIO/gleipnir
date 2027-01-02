@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -346,6 +347,9 @@ func (w *Work) remove(ctx context.Context, space, name string) error {
 	}
 	return err
 }
+
+// Levels are the names that the base has for the levels of runs.
+func Levels() map[string]string { return maps.Clone(baseLevels) }
 
 func (w *Work) policy(ctx context.Context) (p basePolicy, err error) {
 	return p, w.Kube.GetKind(ctx, Policies, "", "aviary", &p)

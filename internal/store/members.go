@@ -107,6 +107,14 @@ func (s *Store) Images(ctx context.Context, id string) (told []string, err error
 	return told, json.Unmarshal([]byte(images), &told)
 }
 
+// Checked gives what a member said of the last look at its place, or nothing.
+func (s *Store) Checked(ctx context.Context, id string) (string, error) {
+	var said string
+	err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COALESCE(checked, '') FROM gleipnir_members WHERE tenant_id = ? AND id = ?",
+		Args: []any{s.Tenant, id}}, &said)
+	return said, err
+}
+
 // ServeBelowBy gives the administrator who let a member serve runs at a lower level, or nothing.
 func (s *Store) ServeBelowBy(ctx context.Context, id string) (string, error) {
 	var by string

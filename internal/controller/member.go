@@ -66,6 +66,8 @@ type MemberState struct {
 	Leads       bool       `json:"leads"`
 	WentBack    bool       `json:"went_back"`
 	Alarm       string     `json:"alarm"`
+	// Missing names what the last check of the place found missing, so that no run comes here.
+	Missing []string `json:"missing"`
 	// LeaderAnswered is when the last report was sent that a leader answered. Patience is how many seconds after it the runs here end, and
 	// PatienceHeard the newest value that a leader gave. The next copy goes on from them.
 	LeaderAnswered *time.Time `json:"leaderAnswered,omitempty"`
@@ -97,6 +99,9 @@ func (c *Controller) look(ctx context.Context) error {
 			c.API.tags = append(c.API.tags, members.OwnTags+"level="+level)
 		}
 	}
+	if c.checked != nil {
+		c.API.tags = append(c.API.tags, members.OwnTags+"store="+c.checked.Store)
+	}
 	slices.Sort(c.API.tags)
 	return nil
 }
@@ -109,6 +114,10 @@ func (c *Controller) show(ctx context.Context) error {
 	next := c.shown
 	next.ID, next.Version, next.Tags, next.WentBack, next.Alarm = c.Member, release.Release, c.API.tags, c.wentBack, c.alarm
 	next.Round, next.Leads = 0, false
+	next.Missing = []string{}
+	if c.checked != nil {
+		next.Missing = append(next.Missing, c.checked.Refused()...)
+	}
 	if c.log != nil {
 		next.Round, next.Leads = c.log.Round(), c.log.IsLeader()
 	}

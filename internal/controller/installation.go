@@ -32,6 +32,8 @@ type Installation struct {
 	tags        []string
 	// images are nil until the policy of the cluster was read.
 	images []string
+	// check is the last look at the place, or nil.
+	check any
 	// named is the round that the last answer named. Only an alarm is made of it.
 	named int64
 	// failed says that the last call for the changes had no answer.
@@ -119,6 +121,9 @@ func (i *Installation) Changes(ctx context.Context, after int64) ([]members.Sign
 		"tags": append([]string{}, i.tags...)}
 	if i.images != nil {
 		says["images"] = i.images
+	}
+	if i.check != nil {
+		says["check"] = i.check
 	}
 	err := i.call(ctx, "POST", "call", says, &out)
 	i.named, i.failed = out.Round, err != nil

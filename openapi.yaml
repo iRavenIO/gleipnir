@@ -728,6 +728,25 @@ components:
                   request_id: { type: string }
                   details: { type: object }
   schemas:
+    PlaceCheck:
+      type: object
+      description: "What the controller found in its cluster, at most 16 KiB. While a line is missing and refuses, a new run gets 409 place_not_ready."
+      properties:
+        at: { type: string, format: date-time }
+        levels: { type: [array, "null"], items: { type: string } }
+        separate_nodes: { type: boolean, description: "a box and its gateway get nodes of their own" }
+        store: { type: string, enum: [etcd, kine-sqlite, kine-other, unknown], description: "the database of the cluster" }
+        lines:
+          type: [array, "null"]
+          items:
+            type: object
+            required: [name, state, say]
+            properties:
+              name: { type: string }
+              state: { type: string, enum: [ok, missing, not checked] }
+              say: { type: string, description: "what was found, or what to do" }
+              refuses: { type: boolean, description: "no run is sent here while the line is missing" }
+              warning: { type: boolean }
     NewRun:
       type: object
       required: [kind, image, command]
@@ -824,7 +843,7 @@ components:
         next_key_signature: { type: [string, "null"], description: "the word of the key that the member has" }
         list_version: { type: [integer, "null"], description: "above the version of the list here, the database was put back" }
         log_head: { type: [integer, "null"] }
-        check: { type: [object, "null"] }
+        check: { oneOf: [{ $ref: "#/components/schemas/PlaceCheck" }, { type: "null" }] }
         alarm: { type: [string, "null"], description: "the last thing it did that no honest controller does: term_too_far or log_went_back" }
         alarm_at: { type: [string, "null"], format: date-time }
         levels: { type: array, items: { type: string, enum: [normal, isolated] }, description: the levels that it offers }
@@ -883,7 +902,7 @@ components:
         protocol: { type: integer, enum: [1] }
         members: { type: integer, minimum: 0, description: "the version of the members that the caller has, 0 at first" }
         tags: { $ref: "#/components/schemas/Tags", description: measured by the member }
-        check: { type: object, description: "the result of its check, at most 16 KiB" }
+        check: { $ref: "#/components/schemas/PlaceCheck" }
         free: { type: integer, minimum: 0, description: free places }
         round: { type: integer, minimum: 0 }
         term: { type: integer, minimum: 0 }

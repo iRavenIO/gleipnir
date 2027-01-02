@@ -1,6 +1,7 @@
 package owners
 
 import (
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -147,4 +148,43 @@ func TestAs_WhatWasTakenAwayIsMadeAgain(t *testing.T) {
 	require.NoError(t, o.Make(t.Context(), a))
 	_, err = o.As(a).Token()
 	require.NoError(t, err)
+}
+
+// An administrator speaks for the controller. A call as an owner has the token of that owner, and neither the word nor the certificate of the
+// administrator, which the cluster would believe instead.
+func TestAs_LeavesTheAdministratorBehind(t *testing.T) {
+	now := testkit.Clock(time.Now())
+	s := kubetest.New(t, now)
+	k := *s.Pod().Client
+	k.As, k.Bare = "controller", &http.Client{}
+	o := &Owners{Kube: &k, Self: "controller", Clock: now}
+	as := o.As(a)
+	require.Empty(t, as.As)
+	require.Same(t, k.Bare, as.HTTP)
+	require.NotSame(t, k.Bare, k.HTTP)
+}
+
+func TestRemove(t *testing.T) {
+	now := testkit.Clock(time.Now())
+	s := kubetest.New(t, now)
+	o := &Owners{Kube: s.Pod().Client, Self: "controller", Clock: now}
+	require.NoError(t, o.Make(t.Context(), a))
+	require.NoError(t, o.Make(t.Context(), b))
+	require.NoError(t, o.Remove(t.Context(), a))
+	s.Empty(a) // what the cluster does with a namespace that goes
+	require.NoError(t, o.Remove(t.Context(), a), "again")
+	for _, name := range s.Names() {
+		require.NotContains(t, name, a)
+	}
+	gone, err := o.Gone(t.Context(), a)
+	require.NoError(t, err)
+	require.True(t, gone)
+	gone, err = o.Gone(t.Context(), b)
+	require.NoError(t, err)
+	require.False(t, gone)
+
+	s.Set("/api/v1/namespaces/"+a, map[string]any{"metadata": map[string]any{"name": a}})
+	require.ErrorIs(t, o.Remove(t.Context(), a), ErrForeign)
+	require.NotNil(t, s.Read("/api/v1/namespaces/"+a))
+	require.Error(t, o.Remove(t.Context(), "kube-system"))
 }

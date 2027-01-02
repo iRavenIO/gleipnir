@@ -8,6 +8,7 @@ import (
 )
 
 func init() {
+	errs.Register("place_not_ready", 409, "The place lacks something that runs need.")
 	errs.Register("image_unavailable", 409, "No place offers this image.")
 }
 

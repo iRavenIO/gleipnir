@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 cluster=gleipnir-proof
+small=gleipnir-proof-small
 registry=gleipnir-proof-registry
 address=localhost:5001
 team=team
@@ -34,6 +35,7 @@ end() {
   [ "$status" -eq 0 ] || look
   if [ "${KEEP:-}" != yes ]; then
     kind delete cluster --name "$cluster" || true
+    kind delete cluster --name "$small" || true
     docker rm -f "$registry" >/dev/null || true
   fi
   rm -rf "$work"
@@ -49,10 +51,14 @@ git -C "$work/base" checkout -q FETCH_HEAD
 say "The cluster"
 kind create cluster --name "$cluster" --config kind.yaml --wait 180s
 docker run -d --name "$registry" --network kind -p 127.0.0.1:5001:5000 registry:3 >/dev/null
-for node in $(kind get nodes --name "$cluster"); do
-  docker exec -i "$node" sh -c "mkdir -p /etc/containerd/certs.d/$address && cat > /etc/containerd/certs.d/$address/hosts.toml" \
-    <<<"[host.\"http://$registry:5000\"]"
-done
+reaches() { # the nodes of a cluster get the images from our registry
+  local node
+  for node in $(kind get nodes --name "$1"); do
+    docker exec -i "$node" sh -c "mkdir -p /etc/containerd/certs.d/$address && cat > /etc/containerd/certs.d/$address/hosts.toml" \
+      <<<"[host.\"http://$registry:5000\"]"
+  done
+}
+reaches "$cluster"
 # Each of the three nodes takes a pod: the core stands on one, the keeper on another, and the box on the third.
 kubectl taint nodes --all node-role.kubernetes.io/control-plane- >/dev/null 2>&1 || true
 
@@ -72,6 +78,35 @@ build() { # name, file, target, then more arguments
 build system services.Dockerfile system
 build keeper services.Dockerfile keeper
 build base base.Dockerfile base --build-context "prep=$work/prep" --build-arg IMAGE_ID=proof
+
+say "The check of a place, on one node whose network keeps no rules, without a chart"
+go build -o "$work/gleipnir" ../../cmd/gleipnir
+kind create cluster --name "$small" --config small.yaml --kubeconfig "$work/small"
+reaches "$small"
+# The plugin that kind itself has, without the part that keeps the rules.
+docker exec -i "$small-control-plane" sh -c 'cat > /etc/cni/net.d/10-plain.conflist' < plain.conflist
+kubectl --kubeconfig "$work/small" wait --for=condition=Ready nodes --all --timeout=180s
+if "$work/gleipnir" check-place --kubeconfig "$work/small" --image "${image[system]}" --json > "$work/small.json"; then
+  fail "the check lets this cluster pass"
+fi
+jq -r '.lines[] | [.state, .name, .say] | @tsv' "$work/small.json"
+found() { # name, state, what it says
+  jq -e --arg name "$1" --arg state "$2" --arg says "$3" 'any(.lines[]; .name == $name and .state == $state and (.say | contains($says)))' \
+    "$work/small.json" >/dev/null || fail "the check does not say of $1: $3"
+}
+found "network rules" missing "does not keep rules"
+found nodes missing "Set sharedNode"
+found nodes missing "a run at the level normal has no keys"
+found kinds missing "runs.aviary.iraven.io"
+found kinds missing "owners.gleipnir.iraven.io"
+found levels missing "policy of Aviary is not there"
+found images missing "policy of Aviary is not there"
+found "rules of Aviary" missing "aviary-namespaces is not there"
+found "rule of Gleipnir" missing "gleipnir-namespaces"
+found "rights of the controller" missing "lacks"
+left="$(kubectl --kubeconfig "$work/small" get namespaces -o name | grep -v -x -e namespace/default -e 'namespace/kube-.*' -e namespace/local-path-storage || true)"
+[ -z "$left" ] || fail "the check left $left"
+kind delete cluster --name "$small" --kubeconfig "$work/small"
 
 say "The chart, which first proves that the cluster enforces network policies"
 mkdir -m 700 "$work/core-keys"
@@ -191,7 +226,7 @@ kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificat
 # The pods reach the machine of the test under this address.
 HOST_ADDRESS="$(docker network inspect kind | jq -r '.[0].IPAM.Config[].Gateway | select(. != null and contains("."))')" CONTROLLER_IMAGE="$address/gleipnir:proof" \
   CLUSTER_SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" CLUSTER_CA="$work/ca.crt" \
-  CLUSTER_TOKEN="$work/token" CORE_IDENTITY="$work/identity" go test -v -count=1 -timeout 75m -tags=proof -run "${ONLY:-.}" ./controller
+  GLEIPNIR="$work/gleipnir" CLUSTER_TOKEN="$work/token" CORE_IDENTITY="$work/identity" go test -v -count=1 -timeout 75m -tags=proof -run "${ONLY:-.}" ./controller
 kubectl -n gleipnir get members.gleipnir.iraven.io,pods
 for _ in $(seq 60); do
   left="$(kubectl get pods -A -l aviary.iraven.io/wall=machine --no-headers 2>/dev/null)"
