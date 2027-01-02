@@ -100,6 +100,7 @@ How a program calls the installation:
 - It sends its calls to the address of the installation, with any `Authorization` or none. The gateway puts the credential in its place. The variable `ODIN_TOKEN` has a placeholder, for a program that will not start without a token.
 - An S3 client signs with a pair that means nothing, such as `odin` and `odin`, and takes `<address>/muninn/s3`. The S3 door reads the credential and not the signature. It needs the Muninn that comes after 0.8.0.
 - The address has a name, `https`, and a certificate of a public authority: the gateway trusts no other.
+- An administrator of the cluster writes `secrets: sealed` in the policy of Aviary. Its default refuses every key, and such a run then ends as `failed` with `not_offered`.
 - If the name leads to a private address, an administrator of the cluster opens this one name and port in the policy of Aviary, as `guardExceptions`. Every other private address stays closed.
 
 The controller gets the credential when the gateway of the run is there, seals it to this gateway, and writes it nowhere.
