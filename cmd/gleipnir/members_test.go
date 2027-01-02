@@ -39,6 +39,9 @@ type bench struct {
 	api   *api.Handlers
 	// web is the way to the installation, if it is not the usual one.
 	web http.RoundTripper
+	// private and member are the two keys of the cluster that joined last.
+	private ed25519.PrivateKey
+	member  string
 }
 
 func (b *bench) run(typed string, args ...string) (string, error) {
@@ -106,9 +109,10 @@ func (b *bench) join() (id, fingerprint string) {
 	res, err := http.Post(b.env["GLEIPNIR_URL"]+"/gleipnir/member/v1/join", "application/json", bytes.NewReader(body))
 	require.NoError(b.t, err)
 	defer func() { _ = res.Body.Close() }()
-	var out struct{ ID, Fingerprint string }
+	var out struct{ ID, Key, Fingerprint string }
 	require.NoError(b.t, json.NewDecoder(res.Body).Decode(&out))
 	require.Equal(b.t, trust.Fingerprint(public, pin), out.Fingerprint)
+	b.private, b.member = key, out.Key
 	return out.ID, out.Fingerprint
 }
 
@@ -296,7 +300,7 @@ func TestMembers_AFailedWriteKeepsWhatWasSeen(t *testing.T) {
 
 func TestMembers_Usage(t *testing.T) {
 	b := open(t)
-	for _, args := range [][]string{nil, {"none"}, {"confirm"}, {"confirm", "a", "b"}, {"list", "a"}, {"administrators"}, {"drain", "a", "--no-vote"}, {"levels"}, {"levels", "a", "--tag", "b=c"},
+	for _, args := range [][]string{nil, {"none"}, {"confirm"}, {"confirm", "a", "b"}, {"list", "a"}, {"rekey"}, {"patience"}, {"patience", "x"}, {"patience", "1h0.5s"}, {"looked", "a"}, {"list-key", "a", "b"}, {"administrators"}, {"drain", "a", "--no-vote"}, {"levels"}, {"levels", "a", "--tag", "b=c"},
 		{"round", "--none"}, {"gone", "a", "--old-is-destroyed", "b"}} {
 		_, err := b.run("", args...)
 		require.ErrorIs(t, err, errUsage, "%v", args)
@@ -310,4 +314,53 @@ func TestMembers_Usage(t *testing.T) {
 		_, err := b.run("", "word")
 		require.ErrorContains(t, err, "GLEIPNIR_URL", address)
 	}
+}
+
+func TestMembers_ANewKeyOfACluster(t *testing.T) {
+	b := open(t)
+	id, fingerprint := b.join()
+	b.good("confirm", id, "--fingerprint", fingerprint, "--address", address)
+	_, err := b.run("", "rekey", id, "--fingerprint", fingerprint)
+	require.ErrorContains(t, err, "asks for no new key")
+
+	raw, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	fresh := base64.StdEncoding.EncodeToString(raw)
+	body, err := json.Marshal(map[string]any{"public_key": fresh, "signature": members.SignKey(b.private, "tnt_a", id, fresh)})
+	require.NoError(t, err)
+	r, err := http.NewRequestWithContext(t.Context(), "POST", b.env["GLEIPNIR_URL"]+"/gleipnir/member/v1/key", bytes.NewReader(body))
+	require.NoError(t, err)
+	r.Header.Set("Gleipnir-Member-Key", b.member)
+	res, err := http.DefaultClient.Do(r)
+	require.NoError(t, err)
+	defer func() { _ = res.Body.Close() }()
+	var out struct{ Fingerprint string }
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&out))
+
+	require.Contains(t, b.good("list"), "asks for a new key")
+	_, err = b.run("", "rekey", id, "--fingerprint", fingerprint)
+	require.ErrorContains(t, err, "Nothing was signed", "the fingerprint of the old key")
+	b.good("rekey", id, "--fingerprint", out.Fingerprint)
+	list, err := b.api.Members.List(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, fresh, list.Members[id].PublicKey)
+	require.NotContains(t, b.good("list"), "asks for a new key")
+}
+
+func TestMembers_PatienceKeyAndLook(t *testing.T) {
+	b := open(t)
+	b.good("patience", "90m")
+	_, err := b.run("", "patience", "5m")
+	require.ErrorIs(t, err, members.Rule("patience"))
+	_, err = b.run("", "list-key")
+	require.ErrorContains(t, err, "no key for the list yet")
+	fresh := strings.Repeat("m", 43)
+	b.good("list-key", fresh)
+	_, err = b.run("no\n", "looked")
+	require.Error(t, err)
+	_, err = b.run(looked+"\n", "looked")
+	require.NoError(t, err)
+	list, err := b.api.Members.List(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []any{int64(5400), fresh, int64(3), int64(3)}, []any{list.Patience, list.ListKey, list.Looked, list.Version})
 }

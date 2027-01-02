@@ -279,6 +279,66 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CallAnswer" }
         "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/list:
+    get:
+      operationId: fetchMemberList
+      summary: For a controller, fetch the signed list of the members
+      description: "Waits up to 30 seconds for a list that is newer than `after`. Without one, list and key are null. The list is a record of the type gleipnir-members+jws: its version, the version and the digest of the changes, and the time until which it holds. The member checks it with the key whose thumbprint is the list_key of its word, or the one that a later change names, and no other. The changes say who the members are. Nothing newer is signed after the database was put back, until an administrator has signed a look at the members."
+      parameters:
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+        - { name: after, in: query, description: the version of the list that the member has, schema: { type: integer, minimum: 0 } }
+        - { name: changes, in: query, description: the version of the newest change that the member has, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200":
+          description: the list, or none
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemberList" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/token:
+    get:
+      operationId: fetchMemberToken
+      summary: For a controller, fetch the token with which it speaks to other controllers
+      description: "A record of the type gleipnir-member-token+jws, signed with the key of the list. It names the member, the SHA-256 of its public key, and the one purpose, and is good for 24 hours. There is a new one every hour. It gives no right here and none on a cluster. A member that is gone gets member_not_confirmed."
+      parameters:
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      responses:
+        "200":
+          description: the token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemberToken" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/key:
+    post:
+      operationId: askForMemberKey
+      summary: For a controller, ask for a new public key
+      description: "The signature is that of the key which the member has, over five lines: `gleipnir member key v1`, the installation, the id, the old public key and the new one. The new key counts once an administrator has signed it as well, with `gleipnir members rekey`. A key that is lost has one way: the member is gone, and the cluster joins anew."
+      parameters:
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_key, signature]
+              additionalProperties: false
+              properties:
+                public_key: { type: string }
+                signature: { type: string }
+      responses:
+        "200":
+          description: the fingerprint to compare
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fingerprint]
+                additionalProperties: false
+                properties:
+                  fingerprint: { type: string }
+        "default": { $ref: "#/components/responses/Error" }
   /gleipnir/v1/members/{id}/runs:
     get:
       operationId: listMemberRuns
@@ -724,16 +784,17 @@ components:
     CoreKeys: { type: array, minItems: 1, maxItems: 20, items: { type: string, pattern: "^[A-Za-z0-9+/=_-]{16,512}$" }, description: the public keys of the core in the cluster }
     Members:
       type: object
-      required: [version, round, members, changes]
+      required: [list_key, version, round, members, changes]
       additionalProperties: false
       properties:
+        list_key: { type: [string, "null"], description: "the thumbprint of the key that signs the list of the members now, for the trust file; null before the service follow has made one" }
         version: { type: integer, minimum: 0, description: the number of the newest signed change }
         round: { type: integer, minimum: 0, description: "it rises when another member gets the vote, or when an administrator asks for it" }
         members: { type: array, items: { $ref: "#/components/schemas/Member" } }
         changes: { type: array, items: { $ref: "#/components/schemas/SignedChange" } }
     Member:
       type: object
-      required: [id, kind, state, address, vote, public_key, core_pin, tags, protocol, version, created_at, last_call, free, round, term, list_version, log_head, check, alarm, alarm_at, levels, images, serve_below, serve_below_by]
+      required: [id, kind, state, address, vote, public_key, core_pin, tags, protocol, version, created_at, last_call, free, round, term, list_version, log_head, check, alarm, alarm_at, levels, images, serve_below, serve_below_by, next_key, next_key_signature]
       additionalProperties: false
       properties:
         id: { type: string, pattern: "^mem_" }
@@ -759,6 +820,8 @@ components:
         free: { type: [integer, "null"], description: "this and the next five are what the member says of itself" }
         round: { type: [integer, "null"] }
         term: { type: [integer, "null"] }
+        next_key: { type: [string, "null"], description: "the public key that the member asks for; an administrator has not signed it" }
+        next_key_signature: { type: [string, "null"], description: "the word of the key that the member has" }
         list_version: { type: [integer, "null"], description: "above the version of the list here, the database was put back" }
         log_head: { type: [integer, "null"] }
         check: { type: [object, "null"] }
@@ -830,6 +893,25 @@ components:
       type: string
       pattern: "^[a-z0-9][a-z0-9._-]{0,62}$"
       description: "The name of an image in the policy of a cluster. Its administrator says what the name means. standard is the one that every cluster should have. 409 image_unavailable where no place offers it."
+    PublicJWK:
+      type: object
+      description: the public half of the key that signed, as a JWK
+      additionalProperties: true
+    MemberList:
+      type: object
+      required: [list, key, changes]
+      additionalProperties: false
+      properties:
+        list: { type: [object, "null"], additionalProperties: true }
+        key: { oneOf: [{ $ref: "#/components/schemas/PublicJWK" }, { type: "null" }] }
+        changes: { type: array, items: { $ref: "#/components/schemas/SignedChange" } }
+    MemberToken:
+      type: object
+      required: [token, key]
+      additionalProperties: false
+      properties:
+        token: { type: object, additionalProperties: true }
+        key: { $ref: "#/components/schemas/PublicJWK" }
     CallAnswer:
       type: object
       required: [version, round, state, changes]

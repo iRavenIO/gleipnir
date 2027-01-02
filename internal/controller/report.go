@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -183,11 +184,12 @@ func (c *Controller) own(_ context.Context, r Report) (Answer, error) {
 
 func (c *Controller) leads() *leading {
 	if c.leading == nil || c.leading.log != c.log {
-		set := c.Patience
-		if set == 0 {
-			set = UsualPatience
-		}
-		c.leading = &leading{log: c.log, set: set}
+		c.leading = &leading{log: c.log}
+	}
+	// What an administrator signed counts before the setting of this cluster.
+	c.leading.set = cmp.Or(c.Patience, UsualPatience)
+	if c.list != nil && c.list.Patience > 0 {
+		c.leading.set = time.Duration(c.list.Patience) * time.Second
 	}
 	return c.leading
 }

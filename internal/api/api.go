@@ -44,6 +44,8 @@ type Handlers struct {
 	Files files.Store
 	// Members checks who is a member. It is nil in an installation without keys of administrators.
 	Members *members.Directory
+	// ListWait is how long a member waits for a newer list, or 0 for the usual time.
+	ListWait time.Duration
 	// Credentials are those of runs that reach the installation, and Address is where their programs find it.
 	Credentials Credentials
 	Address     func() string
@@ -75,6 +77,9 @@ func (h *Handlers) Routes(rt *authz.Router) {
 	rt.Handle("POST /gleipnir/member/v1/join", h.join, authz.Rule{AllowAnonymous: true})
 	for pattern, handler := range map[string]func(http.ResponseWriter, *http.Request) error{
 		"POST /gleipnir/member/v1/call":                                       h.memberCall,
+		"GET /gleipnir/member/v1/list":                                        h.memberList,
+		"GET /gleipnir/member/v1/token":                                       h.memberToken,
+		"POST /gleipnir/member/v1/key":                                        h.memberKey,
 		"POST /gleipnir/member/v1/take":                                       h.takeRuns,
 		"POST /gleipnir/member/v1/placed":                                     h.placed,
 		"POST /gleipnir/member/v1/went_back":                                  h.wentBack,

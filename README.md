@@ -124,7 +124,7 @@ How a program calls the installation:
 
 The controller gets the credential when the gateway of the run is there, seals it to this gateway, and writes it nowhere.
 
-The key service needs the key `odin-gleipnir-credentials`, with which the service `api` may seal and open.
+The key service needs the key `odin-gleipnir-credentials`, with which the service `api` may seal and open. The service `follow` has an account of its own, `gleipnir-follow`. It alone may use the key `odin-gleipnir-signing`, with which the list of the members is signed.
 
 ## The events of a run
 
@@ -183,8 +183,10 @@ A member is a cluster whose controller joined. A run for a confirmed cluster wai
 **The keys.** `gleipnir members key <file>` makes the key of an administrator, on a machine of their own. Its public half goes into a file that is made when Odin is installed. `api` and `follow` can read that file, and must not be able to write it:
 
 ```json
-{"installation":"<id>","list_key":"<public half of the key that will sign the list of members>","administrators":["<public key>"]}
+{"installation":"<id>","list_key":"<as `gleipnir members list-key` prints it>","administrators":["<public key>"]}
 ```
+
+`follow` makes the key of the list when it starts for the first time. So start both services once without this file. `gleipnir members list-key` shows the key. Compare it with the line `members.list_key` in the log of `follow`, write the file, and start both again. Without the comparison you believe `api` which key that is.
 
 After `gleipnir members administrators` the command prints a `checkpoint`; `gleipnir members list` prints that of the newest list, also when the answer to a change was lost. Put it into every copy of this file and start `api` and `follow` again. All copies must be the same, or the fingerprints differ.
 
@@ -210,6 +212,19 @@ After `gleipnir members administrators` the command prints a `checkpoint`; `glei
 - The key by which a member calls is kept as a hash, but whoever can write the database can put another hash in its place and call as that member.
 - A change that the command reports as failed was signed all the same. Whoever has it can bring it in later, as long as no other change was taken in its place. Look at `gleipnir members list` before you sign anything else.
 - With `--old-is-destroyed` you state that nothing of the old cluster can run any more. The command asks you to type it in full.
+
+**The signed list.** `follow` signs which changes are the newest, and until when that holds: 24 hours, anew every hour. A member fetches it with `GET /gleipnir/member/v1/list`.
+
+- A member takes a list only if it is signed with the key that its word named, if it is newer than the one it has, and if the changes that come with it are those that the list names. It refuses each other one and keeps what it has.
+- `follow` cannot add a member, a vote or a tag: the members would miss the signature of an administrator. Whoever controls it can hold the list back. Then it gets no newer version, and it ends after 24 hours.
+- `api` cannot sign. Its account at the key service may not open the key.
+- **Another key for a member.** The cluster asks for it with `POST /gleipnir/member/v1/key`, signed with the key that it has. `gleipnir members rekey <id> --fingerprint <as printed at the cluster>` signs it too. Without both signatures every member refuses the change. For ten minutes after the list came, a member also believes the old key. A key that is lost has one way: `gone`, and a new join.
+- No key and no id comes back, also not that of a member that is `gone`.
+- **Another key for the list**, after it was stolen or cannot be opened: run `gleipnir new-list-key` with the settings of `follow`, and then `gleipnir members list-key <as printed>`. Until then nothing is signed, and the members keep the list that they have. Put the new checkpoint into the trust file: without it, whoever stole the old key and controls `api` can hide the change from a cluster that joins.
+- The **token** of a member says that it may speak to other controllers. It is signed the same way, is good for 24 hours, and comes anew every hour. A member that is `gone` gets none, and its last one runs out at its time.
+- `gleipnir members patience 90m` sets how long a cluster goes on without a leader. It counts before `GLEIPNIR_PATIENCE`.
+
+The controller of this version does not use the signed list and the token yet: one cluster has nobody to speak to. It checks the signed changes, as before.
 
 **How a run reaches a cluster.** The controllers call, and nothing here ever calls a cluster. The routes are under `/gleipnir/member/v1/` in [`openapi.yaml`](openapi.yaml).
 
@@ -255,7 +270,7 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 | `GLEIPNIR_CORE_IDENTITY_FILE` | the file that `aviary-core identity` wrote about the core of this cluster; the controller talks to no other core |
 | `GLEIPNIR_FILES_DIR` | an empty folder for folders and results on their way, best an `emptyDir`; up to 2 GiB for each run that waits for its folder, and 4 GiB for each of four results |
 | `GLEIPNIR_ROOM` | how many runs may live here at once, 10 if it is not set; never more than `maxRuns` of the base |
-| `GLEIPNIR_PATIENCE` | how long a cluster goes on without a leader before it ends its runs itself, such as `2h`, which it is if nothing is set; from `10m` to `24h`, and the same in every cluster |
+| `GLEIPNIR_PATIENCE` | how long a cluster goes on without a leader before it ends its runs itself, such as `2h`, which it is if nothing is set and no administrator signed another; from `10m` to `24h`, and the same in every cluster |
 | `GLEIPNIR_ACCOUNT` | the account of its pod, `gleipnir-controller` if it is not set |
 
 `kubectl get members.gleipnir.iraven.io` shows the id, the fingerprint to compare, the round, whether the log went back, and an alarm.
@@ -284,6 +299,7 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 3. Compare the one shown now with the one you wrote down for this backup. If they differ, or if nobody restored anything, stop `api` again: somebody wrote into the database.
 4. If they are the same, start `follow` again, and rename the file `<key file>.seen` on the machine of each administrator. Do not delete it.
 5. Run `gleipnir members list`, and make the changes again that came after the backup. Begin with `gone`: until then a member that you had set to `gone` counts again. A cluster that joined after the backup must join again, with a new word.
+6. `follow` signs no list while a member had a newer one, or knows changes that are not here. Its log says `members.list_went_back`. When all changes are made again, run `gleipnir members looked`. The next list gets a version above all that the members had. A member that still knows changes that are not here stops the list until it is `gone`.
 
 Every answer to `take` counts one up, also an answer without runs, and the leader names the last count (`seen`) in every call. A database that counts fewer was put back. It gives out nothing until the leader has sent what its log holds. Then it goes on by itself. A run that may have run already ends as `interrupted` with the cause "Restored from a backup; not known whether it ran." A leader that names no count, or an old one, leaves the restore unnoticed, and a run can start a second time.
 

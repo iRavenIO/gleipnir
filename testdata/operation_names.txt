@@ -1,5 +1,7 @@
+GET /gleipnir/member/v1/list fetchMemberList
 GET /gleipnir/member/v1/runs/{id}/{number}/needs getPlacedRunNeeds
 GET /gleipnir/member/v1/runs/{id}/{number}/workspace/{position} getPlacedRunWorkspace
+GET /gleipnir/member/v1/token fetchMemberToken
 GET /gleipnir/v1/members listMembers
 GET /gleipnir/v1/members/{id}/runs listMemberRuns
 GET /gleipnir/v1/runs listRuns
@@ -13,6 +15,7 @@ PATCH /gleipnir/v1/members/{id} changeMember
 POST /gleipnir/member/v1/call fetchMemberChanges
 POST /gleipnir/member/v1/events reportRunOutput
 POST /gleipnir/member/v1/join joinAsMember
+POST /gleipnir/member/v1/key askForMemberKey
 POST /gleipnir/member/v1/placed reportPlacements
 POST /gleipnir/member/v1/restored reportRestored
 POST /gleipnir/member/v1/runs/{id}/{number}/calls reportRunCalls

@@ -34,7 +34,7 @@ const (
 // the API nor its database can change it.
 type Trust struct {
 	Installation string `json:"installation"`
-	// ListKey names the key that signs the list of members.
+	// ListKey is the thumbprint of the key that signs the list of members.
 	ListKey string `json:"list_key"`
 	// Administrators are the public keys that may sign a change, until a signed change names others.
 	Administrators []string `json:"administrators"`
@@ -60,8 +60,8 @@ func (t Trust) check() error {
 	switch {
 	case !idForm.MatchString(t.Installation):
 		return errors.New("installation is not an id")
-	case !keyForm.MatchString(t.ListKey):
-		return errors.New("list_key is not a public key")
+	case !ListKeyAllowed(t.ListKey):
+		return errors.New("list_key is not the thumbprint of a key")
 	case !administratorsAllowed(t.Administrators):
 		return errors.New("administrators are not 1 to 20 different public keys")
 	case t.Checkpoint != nil && (t.Checkpoint.Version < 1 || !digestForm.MatchString(t.Checkpoint.Digest)):
