@@ -220,7 +220,7 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 **The controller.** `gleipnir controller` runs in the cluster, best in two copies. A Lease lets one of them work. It calls the installation, and nobody calls it. It needs these things in its own namespace:
 
 - the kinds of [`chart/crds`](chart/crds), an empty Secret `gleipnir-member`, and a `Member` with the name `gleipnir`
-- the rights in [`test/proof/controller/rights.yaml`](test/proof/controller/rights.yaml)
+- the rights of [`chart`](chart). Its README says what each owner of runs gets in a cluster, and what that does not protect from
 
 | Variable | What it is |
 |---|---|
@@ -228,7 +228,6 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 | `GLEIPNIR_JOIN_WORD_FILE` | the file with the word; needed until the cluster has joined |
 | `GLEIPNIR_CORE_IDENTITY_FILE` | the file that `aviary-core identity` wrote about the core of this cluster; the controller talks to no other core |
 | `GLEIPNIR_FILES_DIR` | an empty folder for folders and results on their way, best an `emptyDir`; up to 2 GiB for each run that waits for its folder, and 4 GiB for each of four results |
-| `GLEIPNIR_RUNS_NAMESPACE` | the namespace for the runs; one for all owners in this version |
 | `GLEIPNIR_ROOM` | how many runs may live here at once, 10 if it is not set; never more than `maxRuns` of the base |
 | `GLEIPNIR_ACCOUNT` | the account of its pod, `gleipnir-controller` if it is not set |
 
@@ -239,9 +238,11 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 - The Secret holds the key of the cluster. If the controller dies between the join and the writing of the Secret, the word is used up: make a new one.
 - The base refuses a run when `maxRuns` of them live, and the refused run has then failed. So let nobody else make runs in this cluster.
 - One write of the log takes about 7 ms on the cluster of [`test/proof`](test/proof), and 95 of 100 take less than 8 ms.
-- The controller reaches the core of the base through the API server, with a key that is new at each start. An object `RunAccess` opens one run to that key for 15 minutes. So it also needs the right to create `runaccesses`, and to call the service `relay:session`. If its pod has a proxy for the way out, name the API server in `NO_PROXY`.
+- The controller makes a namespace and an account for each owner of runs, and does all that belongs to a run as this account. Its own account reaches no run.
+- It reaches the core of the base through the API server, in one session for each owner, with a key that is new at each start. An object `RunAccess` opens one run to that key for 15 minutes. If its pod has a proxy for the way out, name the API server in `NO_PROXY`.
 - The result is brought before the end is told. While the installation does not answer, the run waits for that. When the base does not give the result for ten minutes, the run fails and its cause says so.
 - A stop or the time limit ends the program and keeps what it did. If the base does not take the stop for a minute, the run is deleted there, and its result with it.
+- An ended run stays in the cluster for one hour. So a create that was held up finds the name taken and starts nothing. A run that was deleted for the reason above has no such guard.
 - A folder has to reach the cluster within the ten minutes in which the run must be made.
 - The output comes to the installation once a second, for all runs of the cluster in one call, and all of it before the end is told. It can be read while the run goes on and afterwards, under the same numbers.
 - While the installation does not answer, output waits in the memory of the controller: at most 8 MiB for a run and about 64 MiB for all. What is more waits in the base, which keeps the last 256 KiB of each stream while the program runs and not after its end. Output that nobody has any more is a gap with its size. So nothing is lost when the controller starts again while a program runs, unless the program wrote more than that meanwhile.

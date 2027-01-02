@@ -19,6 +19,7 @@ type issued struct {
 
 var (
 	inSpace   = regexp.MustCompile(`/namespaces/(gl-[a-z2-7]{20})/([a-z]+)`)
+	inAny     = regexp.MustCompile(`/namespaces/(gl-[a-z2-7]{20})/`)
 	tokenPath = regexp.MustCompile(`^/api/v1/namespaces/(gl-[a-z2-7]{20})/serviceaccounts/owner/token$`)
 	ownersOwn = map[string]bool{"runs": true, "runaccesses": true, "secrets": true}
 )
@@ -35,6 +36,10 @@ func ofToken(path string) (string, bool) {
 
 // may judges the credential of a call.
 func (s *Server) may(r *http.Request) (int, string) {
+	// Nothing is made in an owner's namespace before the namespace is there.
+	if space := inAny.FindStringSubmatch(r.URL.Path); r.Method == "POST" && space != nil && s.objects["/api/v1/namespaces/"+space[1]] == nil {
+		return http.StatusNotFound, "NotFound"
+	}
 	given := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	at := inSpace.FindStringSubmatch(r.URL.Path)
 	if given == token {
@@ -73,4 +78,21 @@ func (s *Server) Issued() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.issued)
+}
+
+// Empty removes a namespace with all that is in it, as an administrator of the cluster does. Its tokens end with it.
+func (s *Server) Empty(space string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name := range s.objects {
+		if name == "/api/v1/namespaces/"+space || strings.Contains(name, "/namespaces/"+space+"/") {
+			delete(s.objects, name)
+		}
+	}
+	for t, is := range s.issued {
+		if is.space == space {
+			is.until = time.Time{}
+			s.issued[t] = is
+		}
+	}
 }

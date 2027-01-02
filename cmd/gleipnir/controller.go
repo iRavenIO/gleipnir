@@ -9,12 +9,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/iRavenIO/gleipnir/internal/controller"
+	"github.com/iRavenIO/gleipnir/internal/controller/owners"
 	"github.com/iRavenIO/gleipnir/internal/kube"
 	"github.com/iRavenIO/gleipnir/internal/placement"
 	"github.com/iRavenIO/gleipnir/internal/raftstore"
@@ -26,8 +26,6 @@ const (
 	usualRoom = 10
 	mostRoom  = 1000
 )
-
-var nameForm = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // speaker is the command gleipnir controller. It runs in a cluster and speaks for it.
 type speaker struct {
@@ -72,10 +70,6 @@ func (s *speaker) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	space := s.env("GLEIPNIR_RUNS_NAMESPACE")
-	if !nameForm.MatchString(space) {
-		return errors.New("GLEIPNIR_RUNS_NAMESPACE is not the name of a namespace")
-	}
 	room := usualRoom
 	if v := s.env("GLEIPNIR_ROOM"); v != "" {
 		if room, err = strconv.Atoi(v); err != nil || room < 1 || room > mostRoom {
@@ -86,13 +80,13 @@ func (s *speaker) run(ctx context.Context) error {
 	if err != nil {
 		return errors.New("GLEIPNIR_CORE_IDENTITY_FILE cannot be read")
 	}
-	name := "system:serviceaccount:" + s.kube.Namespace + ":" + s.account()
-	session, err := controller.OpenSession(ctx, s.kube, name, identity)
+	all := &owners.Owners{Kube: s.kube, Self: s.account(), Clock: s.clock}
+	sessions, err := controller.OpenSessions(ctx, all, identity)
 	if err != nil {
 		return err
 	}
-	defer session.Close()
-	pin := []string{session.Pin}
+	defer sessions.Close()
+	pin := []string{sessions.Pin}
 	joining := controller.Joining{Version: version.Release, CoreKeys: pin, Word: func() (string, error) {
 		b, err := os.ReadFile(s.env("GLEIPNIR_JOIN_WORD_FILE"))
 		if err != nil {
@@ -104,8 +98,8 @@ func (s *speaker) run(ctx context.Context) error {
 	return lease.Run(ctx, func(ctx context.Context) error {
 		bulk := *s.web
 		bulk.Timeout = 15 * time.Minute
-		files := &controller.Files{Kube: s.kube, API: &controller.Installation{Address: at, HTTP: &bulk}, Base: session,
-			PublicKey: session.PublicKey, Name: name, Dir: s.env("GLEIPNIR_FILES_DIR"), Pause: 5 * time.Second}
+		files := &controller.Files{Owners: all, API: &controller.Installation{Address: at, HTTP: &bulk}, Base: sessions.Of,
+			Dir: s.env("GLEIPNIR_FILES_DIR"), Pause: 5 * time.Second}
 		if err := files.Start(ctx); err != nil {
 			return fmt.Errorf("GLEIPNIR_FILES_DIR: %w", err)
 		}
@@ -117,18 +111,15 @@ func (s *speaker) run(ctx context.Context) error {
 		_, _ = fmt.Fprintf(s.out, "This cluster is the member %s. `kubectl get members.gleipnir.iraven.io` shows its fingerprint, for the administrator who confirms it.\n", me.ID)
 		api.Key, files.API.Key = me.Key, me.Key
 		c := &controller.Controller{Member: me.ID, API: api, Trust: me.Trust, Room: room, Home: s.kube.Namespace, Remember: me.Remember,
-			Work: &controller.Work{Kube: s.kube, Clock: s.clock, Name: name, Files: files},
+			Work: &controller.Work{Kube: s.kube, Owners: all, Clock: s.clock, Files: files},
 			Stores: func(ctx context.Context, round uint64) (placement.Stores, error) {
 				return raftstore.Open(ctx, s.kube, s.clock, round, raftstore.Patience)
-			},
-			// The namespace of each owner comes with the owners. Until then there is one for all.
-			Space:  func(string) string { return space },
-			Spaces: func() []string { return []string{space} }}
+			}}
 		return c.Run(ctx)
 	})
 }
 
-// account is the name of the account of this pod. The base writes down who made a run, and accepts only the true name.
+// account is the name of the account of this pod. Only this account may ask for the tokens of the owners.
 func (s *speaker) account() string {
 	if v := s.env("GLEIPNIR_ACCOUNT"); v != "" {
 		return v

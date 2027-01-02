@@ -59,6 +59,7 @@ import (
 const (
 	home       = "gleipnir"
 	deployment = "deployment/gleipnir-controller"
+	account    = "gleipnir-controller"
 )
 
 // installation is the API of this repository on the machine of the test, with a stand-in for its database.
@@ -341,7 +342,7 @@ func watch(t *testing.T) *made {
 	t.Helper()
 	m := &made{uids: map[string]map[string]bool{}, ids: map[string]map[string]bool{}}
 	follow := func() error {
-		c := exec.CommandContext(t.Context(), "kubectl", "-n", space, "get", "runs.aviary.iraven.io", "--watch", "--output-watch-events", "-o", "json")
+		c := exec.CommandContext(t.Context(), "kubectl", "get", "-A", "runs.aviary.iraven.io", "--watch", "--output-watch-events", "-o", "json")
 		out, err := c.StdoutPipe()
 		if err != nil {
 			return err
@@ -453,6 +454,8 @@ func TestCommand(t *testing.T) {
 			require.NotContains(t, kubectl(t, "", "get", kind, "-A", "-o", "json"), markOfTokens, kind)
 		}
 	})
+
+	t.Run("owners", i.owners)
 
 	t.Run("100 runs and 10 kills", func(t *testing.T) {
 		began := time.Now()
@@ -633,6 +636,9 @@ func TestCommand(t *testing.T) {
 func TestLog_OneWrite(t *testing.T) {
 	k := *work(t).Kube
 	k.Namespace = "measure"
+	// The rule lets the account of the controller write nothing there.
+	token := strings.TrimSpace(kubectl(t, "", "-n", "measure", "create", "token", "measure"))
+	k.Token = func() (string, error) { return token, nil }
 	stores, err := raftstore.Open(t.Context(), &k, clock.System{}, 1, raftstore.Patience)
 	require.NoError(t, err)
 	l, err := placement.Open(stores, ids.New("mem"), 1)

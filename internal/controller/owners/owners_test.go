@@ -1,8 +1,6 @@
 package owners
 
 import (
-	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -54,9 +52,6 @@ func TestMake_AllThatAnOwnerNeeds(t *testing.T) {
 	require.Equal(t, map[string]any{"count/secrets": "100", "count/runs.aviary.iraven.io": "5000"},
 		s.Read("/api/v1/namespaces/" + a + "/resourcequotas/owner")["spec"].(map[string]any)["hard"])
 	require.Equal(t, Ready, s.Read("/apis/gleipnir.iraven.io/v1alpha1/owners/" + a)["status"].(map[string]any)["state"])
-	all, err := o.List(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, []string{a}, all)
 }
 
 func TestMake_GoesOnAfterEachCut(t *testing.T) {
@@ -152,13 +147,4 @@ func TestAs_WhatWasTakenAwayIsMadeAgain(t *testing.T) {
 	require.NoError(t, o.Make(t.Context(), a))
 	_, err = o.As(a).Token()
 	require.NoError(t, err)
-}
-
-// The names that the code binds are those of the chart.
-func TestRoles_AreThoseOfTheChart(t *testing.T) {
-	chart, err := os.ReadFile("../../../chart/templates/owners.yaml")
-	require.NoError(t, err)
-	for _, role := range []string{roleOwner, roleKeys, roleToken} {
-		require.Equal(t, 1, strings.Count(string(chart), "metadata: {name: "+role+"}"), role)
-	}
 }

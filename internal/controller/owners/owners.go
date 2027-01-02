@@ -104,23 +104,8 @@ func (o *Owners) of(space string) *owner {
 	return o.all[space]
 }
 
-// List gives the namespaces of all owners on this cluster, also of one whose making has not ended.
-func (o *Owners) List(ctx context.Context) ([]string, error) {
-	all, err := kube.ListKind[Owner](ctx, o.Kube, Kind, "")
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(all))
-	for _, w := range all {
-		if Valid(w.Meta.Name) {
-			out = append(out, w.Meta.Name)
-		}
-	}
-	return out, nil
-}
-
 // Make makes the cluster match the owner whose namespace is space. Each step may be done already, by a call that was cut off or by another
-// copy. One process does it once for each owner, until a token is refused.
+// copy. One process does it once for each owner, until a token is refused or Forget is called.
 func (o *Owners) Make(ctx context.Context, space string) error {
 	if !Valid(space) {
 		return fmt.Errorf("owners: %q is not the name of an owner's namespace", space)
@@ -136,6 +121,14 @@ func (o *Owners) Make(ctx context.Context, space string) error {
 	}
 	w.made = true
 	return nil
+}
+
+// Forget drops what this process knows of an owner, whose namespace may be gone: the next Make looks at every part again.
+func (o *Owners) Forget(space string) {
+	w := o.of(space)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.made, w.token = false, ""
 }
 
 func (o *Owners) make(ctx context.Context, space string) error {

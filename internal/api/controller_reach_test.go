@@ -50,7 +50,8 @@ func TestController_ACredentialThatHasEnded(t *testing.T) {
 	h.refuses = "user_"
 	h.mu.Unlock()
 	c.says(id, fields{"state": "waiting"})
-	c.until("the run is ended", func() bool { return c.base(id) == nil })
+	c.until("the run is stopped", func() bool { return c.base(id)["spec"].(fields)["stop"] == true })
+	c.says(id, fields{"state": "interrupted", "end": fields{"reason": "stopped"}})
 	c.until("the end", c.in(id, "interrupted"))
 	_, cause := c.state(id)
 	require.Contains(t, cause, "credential_ended")

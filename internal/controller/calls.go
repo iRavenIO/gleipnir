@@ -75,9 +75,10 @@ func (f *Files) count(ctx context.Context, c *carried, a Assignment, uid, id str
 	}()
 	for {
 		// The stream lasts as long as the run, so the way to the run is opened with a call that is short.
-		err := f.open(ctx, c, a, uid, func() error { _, err := f.Base.Get(ctx, id); return err })
+		var base Base
+		err := f.open(ctx, c, a, uid, func(b Base) error { base = b; _, err := b.Get(ctx, id); return err })
 		if err == nil {
-			err = f.Base.Events(ctx, id, n.read, func(e client.Event) error { return f.counted(ctx, a, n, e) })
+			err = base.Events(ctx, id, n.read, func(e client.Event) error { return f.counted(ctx, a, n, e) })
 		}
 		switch {
 		case ctx.Err() != nil:
