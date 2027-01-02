@@ -12,9 +12,6 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 )
 
-// stopCause is the cause of a run that the installation told the cluster to stop.
-const stopCause = domain.StoppedCause
-
 // baseLevels are the names that the base has for the levels. A level that is not here cannot be had on a cluster yet.
 var baseLevels = map[string]string{domain.LevelNormal: "container"}
 
@@ -54,8 +51,8 @@ func (w *Work) Step(ctx context.Context, namespace, run string) (Assignment, err
 
 // make creates the run of the base, or ends an assignment that cannot have one.
 func (w *Work) make(ctx context.Context, a Assignment) (Assignment, error) {
-	if a.Spec.Stop {
-		return w.end(ctx, a, End{State: domain.Interrupted, Cause: stopCause})
+	if a.Spec.Stop != "" {
+		return w.end(ctx, a, End{State: domain.Interrupted, Cause: a.Spec.Stop})
 	}
 	if !w.Clock.Now().Before(a.Spec.MakeBefore) {
 		return w.end(ctx, a, End{State: domain.Failed, Cause: "The cluster could not make the run in time."})
@@ -121,8 +118,8 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 	}
 	if next.Ending == "" {
 		switch {
-		case a.Spec.Stop:
-			next.Ending = stopCause
+		case a.Spec.Stop != "":
+			next.Ending = a.Spec.Stop
 		case next.StartedAt != nil && w.Clock.Now().Sub(*next.StartedAt) >= time.Duration(a.Spec.TimeSeconds)*time.Second:
 			next.Ending = timeCause(a)
 		}
@@ -182,7 +179,8 @@ func endOf(r baseRun, a Assignment) *End {
 
 func (w *Work) end(ctx context.Context, a Assignment, e End) (Assignment, error) {
 	next := a.Status
-	next.State, next.End = Ended, &e
+	now := w.Clock.Now().UTC().Truncate(time.Second)
+	next.State, next.End, next.EndedAt = Ended, &e, &now
 	return w.say(ctx, a, next)
 }
 

@@ -58,8 +58,8 @@ type AssignmentSpec struct {
 	TimeSeconds int64    `json:"timeSeconds"`
 	// MakeBefore is when it is too late to make the run: the installation counts on that when it calls a silent run lost.
 	MakeBefore time.Time `json:"makeBefore"`
-	// Stop is the only field that changes, and only to true.
-	Stop bool `json:"stop,omitempty"`
+	// Stop is the cause for which the run is to end. It is the only field that changes, and only once.
+	Stop string `json:"stop,omitempty"`
 }
 
 type AssignmentState struct {
@@ -70,6 +70,7 @@ type AssignmentState struct {
 	// Ending is the cause, once the controller itself ends the run.
 	Ending    string     `json:"ending,omitempty"`
 	StartedAt *time.Time `json:"startedAt,omitempty"`
+	EndedAt   *time.Time `json:"endedAt,omitempty"`
 	End       *End       `json:"end,omitempty"`
 }
 
