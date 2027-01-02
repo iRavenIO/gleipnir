@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 
@@ -23,6 +24,8 @@ func fault(err error) error {
 		return errs.New("idempotency_conflict")
 	case errors.Is(err, store.ErrNoPlace):
 		return errs.New("no_place")
+	case errors.Is(err, store.ErrParentOver):
+		return errs.New("parent_ended")
 	}
 	return err
 }
@@ -47,9 +50,28 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	in := domain.Request{Limits: domain.Limits{TimeSeconds: domain.DefaultTime}}
+	by, err := h.starter(r, owner)
+	if err != nil {
+		return err
+	}
+	if by != nil {
+		in.Limits.TimeSeconds = noTime
+	}
 	key, hash, err := request(r, &in)
 	if err != nil {
 		return err
+	}
+	var parent string
+	var left int64
+	if by != nil {
+		// Each run has keys of its own, so that it never meets those of its owner or of another run.
+		parent, key = by.ID, by.ID+" "+key
+		if left, err = h.left(r, *by); err != nil {
+			return err
+		}
+		if in.Limits.TimeSeconds == noTime {
+			in.Limits.TimeSeconds = min(domain.DefaultTime, left)
+		}
 	}
 	if field := in.Check(); field != "" {
 		return httpx.Invalid(field)
@@ -67,15 +89,23 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return fault(err)
 		}
+		if by != nil && in.Level == "" {
+			in.Level = by.Asked
+		}
 		level, err := h.level(r, in, at.Offer)
 		if err != nil {
 			return err
+		}
+		if by != nil {
+			if field := by.Wider(level.Level, in.Limits.TimeSeconds, left); field != "" {
+				return errs.New("wider_than_parent", map[string]any{"field": field})
+			}
 		}
 		var bound []string
 		if in.Place != "" {
 			bound = []string{at.ID}
 		}
-		made, err := h.Store.Create(r.Context(), domain.Run{ID: ids.New("run"), Owner: owner, Kind: in.Kind, GivenLevel: level, Image: in.Image,
+		made, err := h.Store.Create(r.Context(), domain.Run{ID: ids.New("run"), Owner: owner, Kind: in.Kind, Parent: parent, GivenLevel: level, Image: in.Image,
 			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound}, key, hash)
 		if err != nil {
 			return fault(err)
@@ -84,6 +114,40 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.Header().Set("Location", "/gleipnir/v1/runs/"+first.ID)
 	return httpx.JSON(w, http.StatusCreated, show(*first))
+}
+
+// noTime stands for the time limit of a run that names none, while the hash of its request is made. No limit is as small.
+const noTime = math.MinInt64
+
+// starter gives the run that makes the call with its own credential, or nil for every other caller.
+func (h *Handlers) starter(r *http.Request, owner string) (*domain.Run, error) {
+	c := credential.From(r.Context())
+	if c.Kind != credential.Run {
+		return nil, nil
+	}
+	by, err := h.Store.Run(r.Context(), owner, c.Run.ID)
+	switch {
+	case err != nil:
+		return nil, err
+	case by == nil:
+		return nil, errs.New("forbidden")
+	case by.Parent != "":
+		return nil, errs.New("run_depth")
+	}
+	return by, nil
+}
+
+// left is how many seconds the run has before its limit.
+func (h *Handlers) left(r *http.Request, by domain.Run) (int64, error) {
+	l, err := h.Store.Log(r.Context(), by.ID)
+	if err != nil {
+		return 0, err
+	}
+	left := by.Left(l.Marks, h.Store.Clock.Now().UnixMilli())
+	if left < 1 {
+		return 0, errs.New("parent_ended")
+	}
+	return left, nil
 }
 
 // level gives a new run the level that it asks for, or that of the settings.
@@ -102,7 +166,7 @@ func (h *Handlers) level(r *http.Request, in domain.Request, at domain.Offer) (d
 	return given, nil
 }
 
-// own finds the run of the address, if it is the caller's.
+// own finds the run of the address, if it is the caller's. A run reaches itself and the runs that it started.
 func (h *Handlers) own(r *http.Request, permission string) (*domain.Run, error) {
 	owner, err := owner(r, permission)
 	if err != nil {
@@ -113,6 +177,9 @@ func (h *Handlers) own(r *http.Request, permission string) (*domain.Run, error) 
 		return nil, errs.New("not_found")
 	}
 	found, err := h.Store.Run(r.Context(), owner, id)
+	if c := credential.From(r.Context()); found != nil && c.Kind == credential.Run && found.ID != c.Run.ID && found.Parent != c.Run.ID {
+		found = nil
+	}
 	if err == nil && found == nil {
 		err = errs.New("not_found")
 	}
@@ -150,7 +217,18 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) error {
 			return httpx.Invalid("cursor")
 		}
 	}
-	found, err := h.Store.Runs(r.Context(), owner, c.T, c.I, page.Limit+1)
+	parent := r.URL.Query().Get("parent")
+	if parent != "" && !ids.Valid(parent, "run") {
+		return httpx.Invalid("parent")
+	}
+	// A run sees only the runs that it started.
+	if by := credential.From(r.Context()); by.Kind == credential.Run {
+		if parent != "" && parent != by.Run.ID {
+			return httpx.Invalid("parent")
+		}
+		parent = by.Run.ID
+	}
+	found, err := h.Store.Runs(r.Context(), owner, parent, c.T, c.I, page.Limit+1)
 	if err != nil {
 		return err
 	}

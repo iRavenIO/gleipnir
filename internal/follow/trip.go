@@ -219,9 +219,10 @@ func (m *Member) close(ctx context.Context, t *trip) {
 }
 
 func (t *trip) sentence(why error) string {
+	var asked stopped
 	switch {
-	case errors.Is(why, errStop):
-		return domain.StoppedCause
+	case errors.As(why, &asked):
+		return string(asked)
 	case errors.Is(why, errTime):
 		return fmt.Sprintf("The run reached its time limit of %d seconds and was ended.", t.run.Limits.TimeSeconds)
 	case errors.Is(why, errDown):

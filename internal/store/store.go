@@ -13,6 +13,8 @@ var (
 	ErrMoved = errors.New("store: the run was moved by another")
 	// ErrOtherRequest says that the idempotency key belongs to another request.
 	ErrOtherRequest = errors.New("store: the key was used for another request")
+	// ErrParentOver says that the run that starts another has ended or is to stop.
+	ErrParentOver = errors.New("store: the run that started this one is over")
 	// ErrNoPlace says that there is no such place.
 	ErrNoPlace = errors.New("store: no such place")
 )

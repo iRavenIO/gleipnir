@@ -114,7 +114,7 @@ func TestFollow_WaitingTakesNoSlot(t *testing.T) {
 	b.until(busy, running)
 	b.send(two, 0, "abc")
 	next := b.queue(3600, "exit", "0")
-	require.NoError(t, b.store.AskStop(t.Context(), r, "unused"))
+	require.NoError(t, b.store.AskStop(t.Context(), r, domain.StoppedCause))
 	end, cause := b.ended(one)
 	require.Equal(t, domain.Interrupted, end)
 	require.Equal(t, domain.StoppedCause, cause)

@@ -49,13 +49,13 @@ type Handlers struct {
 
 // Routes registers the routes.
 func (h *Handlers) Routes(rt *authz.Router) {
-	rt.Handle("POST /gleipnir/v1/runs", h.create, authz.Rule{Permission: MayCreate})
-	rt.Handle("GET /gleipnir/v1/runs", h.list, authz.Rule{Permission: MayRead})
-	rt.Handle("GET /gleipnir/v1/runs/{id}", h.read, authz.Rule{Permission: MayRead})
-	rt.Handle("POST /gleipnir/v1/runs/{id}/stop", h.stop, authz.Rule{Permission: MayControl})
-	rt.Handle("GET /gleipnir/v1/runs/{id}/events", h.events, authz.Rule{Permission: MayRead})
-	rt.Handle("GET /gleipnir/v1/runs/{id}/inputs/{input}", h.input, authz.Rule{Permission: MayRead})
-	rt.Handle("PUT /gleipnir/v1/runs/{id}/inputs/{input}", h.put, authz.Rule{Permission: MayCreate})
+	rt.Handle("POST /gleipnir/v1/runs", h.create, authz.Rule{Permission: MayCreate, Run: true})
+	rt.Handle("GET /gleipnir/v1/runs", h.list, authz.Rule{Permission: MayRead, Run: true})
+	rt.Handle("GET /gleipnir/v1/runs/{id}", h.read, authz.Rule{Permission: MayRead, Run: true})
+	rt.Handle("POST /gleipnir/v1/runs/{id}/stop", h.stop, authz.Rule{Permission: MayControl, Run: true})
+	rt.Handle("GET /gleipnir/v1/runs/{id}/events", h.events, authz.Rule{Permission: MayRead, Run: true})
+	rt.Handle("GET /gleipnir/v1/runs/{id}/inputs/{input}", h.input, authz.Rule{Permission: MayRead, Run: true})
+	rt.Handle("PUT /gleipnir/v1/runs/{id}/inputs/{input}", h.put, authz.Rule{Permission: MayCreate, Run: true})
 	rt.Handle("GET /gleipnir/v1/members", h.listMembers, authz.Rule{Permission: MayManage})
 	rt.Handle("PATCH /gleipnir/v1/members", h.changeMembers, authz.Rule{Permission: MayManage})
 	rt.Handle("PATCH /gleipnir/v1/members/{id}", h.changeMembers, authz.Rule{Permission: MayManage})
@@ -76,15 +76,17 @@ func (h *Handlers) Routes(rt *authz.Router) {
 		// All runs of a cluster come from one address, and each needs several calls.
 		rt.Handle(pattern, handler, authz.Rule{AllowAnonymous: true}, httpx.Rate("member", memberRate))
 	}
-	rt.Handle("GET /gleipnir/v1/runs/{id}/result", h.result, authz.Rule{Permission: MayRead})
-	rt.Handle("GET /gleipnir/v1/runs/{id}/result/{path...}", h.resultPart, authz.Rule{Permission: MayRead})
+	rt.Handle("GET /gleipnir/v1/runs/{id}/result", h.result, authz.Rule{Permission: MayRead, Run: true})
+	rt.Handle("GET /gleipnir/v1/runs/{id}/result/{path...}", h.resultPart, authz.Rule{Permission: MayRead, Run: true})
 }
 
 // owner is whom the runs of a caller belong to: the user, or the key itself when it acts for nobody. A key that acts for
-// a user opens no more than the user's role does.
+// a user opens no more than the user's role does. A run belongs to whom its parent belongs to.
 func owner(r *http.Request, permission string) (string, error) {
 	c := credential.From(r.Context())
 	switch {
+	case c.Kind == credential.Run && c.User != "":
+		return c.User, nil
 	case c.Kind == credential.User && c.User != "":
 		return c.User, nil
 	case c.Kind == credential.Key && c.User == "" && c.Key != "":
@@ -112,9 +114,10 @@ func showLevel(l *domain.GivenLevel) givenLevel {
 }
 
 type run struct {
-	ID    string `json:"id"`
-	Owner string `json:"owner"`
-	Kind  string `json:"kind"`
+	ID     string `json:"id"`
+	Owner  string `json:"owner"`
+	Kind   string `json:"kind"`
+	Parent string `json:"parent,omitempty"`
 	givenLevel
 	Image     string        `json:"image"`
 	Command   []string      `json:"command"`
@@ -129,7 +132,7 @@ type run struct {
 }
 
 func show(r domain.Run) run {
-	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, givenLevel: showLevel(&r.GivenLevel), Image: r.Image, Command: r.Command, Limits: r.Limits,
+	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, Parent: r.Parent, givenLevel: showLevel(&r.GivenLevel), Image: r.Image, Command: r.Command, Limits: r.Limits,
 		Place: r.Place, Inputs: r.Inputs, Outputs: r.Outputs, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
 	if r.EndedAt != nil {
 		at := moment(*r.EndedAt)

@@ -158,6 +158,8 @@ func ValidKey(key string) bool { return keyForm.MatchString(key) }
 type Run struct {
 	ID, Owner, Kind, Image string
 	GivenLevel
+	// Parent is the run that started this one with its own credential, or empty.
+	Parent  string
 	Command []string
 	Limits  Limits
 	Place   string

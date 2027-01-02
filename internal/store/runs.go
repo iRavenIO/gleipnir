@@ -9,7 +9,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
-const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, '') FROM gleipnir_runs"
+const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, ''), COALESCE(parent, '') FROM gleipnir_runs"
 
 const ended = "('completed', 'failed', 'interrupted')"
 
@@ -23,7 +23,7 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 		var r domain.Run
 		var command, limits, inputs, outputs, state, bound string
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Kind, &r.Level, &r.Image, &command, &limits, &r.Place, &inputs, &outputs, &state, &r.Cause,
-			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &bound, &r.Asked, &r.LoweredBy); err != nil {
+			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &bound, &r.Asked, &r.LoweredBy, &r.Parent); err != nil {
 			return nil, err
 		}
 		r.State = domain.State(state)
@@ -36,7 +36,8 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 	return out, nil
 }
 
-// Create puts a run into the queue. The same key with the same hash gives the run that is there.
+// Create puts a run into the queue. The same key with the same hash gives the run that is there. A parent that has ended or is to
+// stop starts nothing.
 func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (domain.Run, error) {
 	if r.Outputs == nil {
 		r.Outputs = []string{}
@@ -55,14 +56,20 @@ func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (dom
 	now := s.now()
 	if _, err := s.DB.Exec(ctx,
 		rq.Stmt{SQL: "INSERT INTO gleipnir_runs (id, owner, kind, level, image, command, limits, inputs, outputs, place, state, idempotency_key, request_hash," +
-			" tenant_id, created_at, updated_at, bound, level_asked, level_lowered_by, marks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json_array(json(?))) ON CONFLICT DO NOTHING",
+			" tenant_id, created_at, updated_at, bound, level_asked, level_lowered_by, parent, marks) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json_array(json(?))" +
+			" WHERE ? = '' OR EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND owner = ? AND id = ? AND stop_asked_at IS NULL AND state NOT IN " + ended + ")" +
+			" ON CONFLICT DO NOTHING",
 			Args: []any{r.ID, r.Owner, r.Kind, r.Level, r.Image, texts[0], texts[1], texts[2], texts[3], r.Place, string(domain.Queued),
-				key, hash, s.Tenant, now, now, texts[4], r.Asked, orNull(r.LoweredBy),
-				mark{Position: 1, At: now, State: string(domain.Queued), Level: r.Level, Asked: r.Asked, LoweredBy: r.LoweredBy}.text()}},
+				key, hash, s.Tenant, now, now, texts[4], r.Asked, orNull(r.LoweredBy), orNull(r.Parent),
+				mark{Position: 1, At: now, State: string(domain.Queued), Level: r.Level, Asked: r.Asked, LoweredBy: r.LoweredBy}.text(),
+				r.Parent, s.Tenant, r.Owner, r.Parent}},
 	); err != nil {
 		return domain.Run{}, err
 	}
 	first, err := s.ByKey(ctx, r.Owner, key, hash)
+	if err == nil && first == nil && r.Parent != "" {
+		return domain.Run{}, ErrParentOver
+	}
 	if err == nil && first == nil {
 		err = errors.New("store: the run that was written is not there")
 	}
@@ -99,9 +106,14 @@ func (s *Store) Run(ctx context.Context, owner, id string) (*domain.Run, error) 
 	return &found[0], nil
 }
 
-// Runs lists the runs of an owner, the newest first, from the place behind beforeAt and beforeID.
-func (s *Store) Runs(ctx context.Context, owner string, beforeAt int64, beforeID string, limit int) ([]domain.Run, error) {
+// Runs lists the runs of an owner, the newest first, from the place behind beforeAt and beforeID. With a parent it lists only the
+// runs that this one started.
+func (s *Store) Runs(ctx context.Context, owner, parent string, beforeAt int64, beforeID string, limit int) ([]domain.Run, error) {
 	sql, args := " WHERE tenant_id = ? AND owner = ?", []any{s.Tenant, owner}
+	if parent != "" {
+		sql += " AND parent = ?"
+		args = append(args, parent)
+	}
 	if beforeID != "" {
 		sql += " AND (created_at, id) < (?, ?)"
 		args = append(args, beforeAt, beforeID)
@@ -206,18 +218,42 @@ func (s *Store) is(ctx context.Context, run string, state domain.State, also ...
 	return nil
 }
 
-// AskStop ends a run that waits in the queue, and asks the member that has another one to stop it. A repeat changes nothing.
+// AskStop ends a run that waits in the queue, and asks the member that has another one to stop it. The runs that it started are
+// stopped first. A repeat changes nothing.
 func (s *Store) AskStop(ctx context.Context, run domain.Run, cause string) error {
 	if run.State.Ended() {
 		return nil
 	}
+	if run.Parent == "" {
+		if err := s.stopAll(ctx, " AND parent = ?", run.ID); err != nil {
+			return err
+		}
+	}
+	return s.askStop(ctx, run, cause)
+}
+
+// StopOrphans stops the runs whose parent has ended, however that one ended.
+func (s *Store) StopOrphans(ctx context.Context) error {
+	return s.stopAll(ctx, " AND EXISTS (SELECT 1 FROM gleipnir_runs p WHERE p.id = gleipnir_runs.parent AND p.ended_at IS NOT NULL)")
+}
+
+func (s *Store) stopAll(ctx context.Context, which string, args ...any) error {
+	found, err := s.runs(ctx, rq.Weak, " WHERE tenant_id = ? AND parent IS NOT NULL AND ended_at IS NULL AND stop_asked_at IS NULL"+which,
+		append([]any{s.Tenant}, args...)...)
+	for _, child := range found {
+		err = errors.Join(err, s.askStop(ctx, child, domain.ParentCause))
+	}
+	return err
+}
+
+func (s *Store) askStop(ctx context.Context, run domain.Run, cause string) error {
 	if run.State == domain.Queued {
 		err := s.Move(ctx, Move{Run: run.ID, From: domain.Queued, To: domain.Interrupted, Cause: cause, Position: 2})
 		if !errors.Is(err, ErrMoved) {
 			return err
 		}
 	}
-	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_runs SET stop_asked_at = ? WHERE tenant_id = ? AND id = ? AND stop_asked_at IS NULL" +
-		" AND state NOT IN " + ended, Args: []any{s.now(), s.Tenant, run.ID}})
+	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_runs SET stop_asked_at = ?, stop_cause = ? WHERE tenant_id = ? AND id = ? AND stop_asked_at IS NULL" +
+		" AND state NOT IN " + ended, Args: []any{s.now(), cause, s.Tenant, run.ID}})
 	return err
 }

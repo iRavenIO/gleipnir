@@ -275,16 +275,44 @@ func TestFollow_StopAndShutdown(t *testing.T) {
 	r := b.until(one, running)
 	b.until(two, running)
 	for range 2 {
-		require.NoError(t, b.store.AskStop(t.Context(), r, "unused"))
+		require.NoError(t, b.store.AskStop(t.Context(), r, "Because."))
 	}
 	end, cause := b.ended(one)
 	require.Equal(t, domain.Interrupted, end)
-	require.Equal(t, domain.StoppedCause, cause)
+	require.Equal(t, "Because.", cause)
 	stop()
 	end, cause = b.ended(two)
 	require.Equal(t, domain.Interrupted, end)
 	require.Equal(t, "The runner was shut down, and the run was ended with it.", cause)
 	require.Equal(t, 2, b.place.killed)
+}
+
+// However a run ends, the runs that it started end with it. One of them is on its way and one waits in the queue.
+func TestFollow_ChildrenEndWithTheirParent(t *testing.T) {
+	b := open(t)
+	b.server.Twice(true)
+	m := b.member("cpy_a")
+	m.AtOnce = 2
+	b.run(m)
+	parent := b.queue(2, "sleep")
+	b.until(parent, running)
+	child := func(key string) string {
+		r, err := b.store.Create(t.Context(), domain.Run{ID: ids.New("run"), Owner: "usr_a", Parent: parent, Kind: domain.KindCommand,
+			GivenLevel: domain.GivenLevel{Level: domain.LevelNormal}, Image: domain.ImageStandard, Command: []string{"sleep"},
+			Limits: domain.Limits{TimeSeconds: 60}, Place: b.until(parent, running).Place}, key, "h")
+		require.NoError(t, err)
+		return r.ID
+	}
+	one := child("1")
+	b.until(one, running)
+	two := child("2")
+	_, cause := b.ended(parent)
+	require.Equal(t, "The run reached its time limit of 2 seconds and was ended.", cause)
+	for _, id := range []string{one, two} {
+		end, cause := b.ended(id)
+		require.Equal(t, domain.Interrupted, end)
+		require.Equal(t, domain.ParentCause, cause)
+	}
 }
 
 // The copy that had the runs is not there any more, and each run stood somewhere else when it went. It might still live, so nobody

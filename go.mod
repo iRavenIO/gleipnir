@@ -4,10 +4,11 @@ go 1.27
 
 require (
 	github.com/getkin/kin-openapi v0.154.0
+	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/raft v1.8.0
 	github.com/iRavenIO/aviary/go/link v0.0.0-20261227231157-080b8872fcd2
 	github.com/iRavenIO/aviary/go/run v0.0.0-20261227231157-080b8872fcd2
-	github.com/iRavenIO/odin v0.0.0-20261228000619-76b873263fb0
+	github.com/iRavenIO/odin v0.0.0-20270101153145-5ca2887f6a59
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/stretchr/testify v1.12.1
 )
@@ -25,7 +26,6 @@ require (
 	github.com/go-openapi/swag/jsonname v0.25.5 // indirect
 	github.com/golang-jwt/jwt/v5 v5.4.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/hashicorp/go-hclog v1.6.3 // indirect
 	github.com/hashicorp/go-immutable-radix v1.3.1 // indirect
 	github.com/hashicorp/go-metrics v0.7.0 // indirect
 	github.com/hashicorp/go-msgpack/v2 v2.1.5 // indirect
