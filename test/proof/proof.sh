@@ -86,6 +86,11 @@ reaches "$small"
 # The plugin that kind itself has, without the part that keeps the rules.
 docker exec -i "$small-control-plane" sh -c 'cat > /etc/cni/net.d/10-plain.conflist' < plain.conflist
 kubectl --kubeconfig "$work/small" wait --for=condition=Ready nodes --all --timeout=180s
+# The marks of a node that is not ready go a moment after that.
+for _ in $(seq 1 60); do
+  [ -n "$(kubectl --kubeconfig "$work/small" get nodes -o jsonpath='{.items[*].spec.taints}')" ] || break
+  sleep 2
+done
 if "$work/gleipnir" check-place --kubeconfig "$work/small" --image "${image[system]}" --json > "$work/small.json"; then
   fail "the check lets this cluster pass"
 fi
