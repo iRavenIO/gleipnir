@@ -15,6 +15,12 @@ var Migrations embed.FS
 
 func bound(n float64) *float64 { return &n }
 
+// The settings of runs that reach the installation.
+const (
+	KeySetting     = "gleipnir.installation.key"
+	AddressSetting = "gleipnir.installation.address"
+)
+
 // Settings declares the settings of Gleipnir. It needs the object store.
 func Settings() *settings.Set {
 	return settings.Declare("gleipnir", []settings.Def{
@@ -26,5 +32,10 @@ func Settings() *settings.Set {
 		{Name: "gleipnir.origin.clients", Type: "map", Default: map[string]string{}},
 		// How many records may wait for the ledger before a run at a lower level than it asked for is refused.
 		{Name: "gleipnir.ledger.waiting", Type: "number", Default: tell.Most, Min: bound(1000), Max: bound(1_000_000)},
+		// The key of the service at Heimdall: one of the installation that belongs to a key client and has the scope heimdall.run.issue, and
+		// run:<scope> for each scope that a run may have. Without it no run reaches the installation.
+		{Name: KeySetting, Type: "secret", WriteRole: "admin"},
+		// The address at which a program in a cluster finds the installation. Empty: the base address.
+		{Name: AddressSetting, Type: "text", Default: ""},
 	}).Needs("object_store")
 }
