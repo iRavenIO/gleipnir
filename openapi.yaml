@@ -676,7 +676,7 @@ components:
         kind: { type: string, enum: [command] }
         level: { type: string, enum: [normal, isolated], description: "normal is an ordinary pod, isolated a pod in a small machine of its own; without it the setting gleipnir.level.default. 409 level_unavailable where no place offers it, 403 level_not_allowed by the setting gleipnir.run.levels" }
         level_exact: { type: boolean, default: false, description: "refuse the run with 409 level_unavailable rather than run it at a lower level, which a place may do where an administrator allowed it" }
-        image: { type: string, enum: [standard] }
+        image: { $ref: "#/components/schemas/ImageName" }
         command: { $ref: "#/components/schemas/Command" }
         limits: { $ref: "#/components/schemas/Limits" }
         place: { type: string, description: the id of a place; without it the first one }
@@ -733,7 +733,7 @@ components:
         changes: { type: array, items: { $ref: "#/components/schemas/SignedChange" } }
     Member:
       type: object
-      required: [id, kind, state, address, vote, public_key, core_pin, tags, protocol, version, created_at, last_call, free, round, term, list_version, log_head, check, alarm, alarm_at, levels, serve_below, serve_below_by]
+      required: [id, kind, state, address, vote, public_key, core_pin, tags, protocol, version, created_at, last_call, free, round, term, list_version, log_head, check, alarm, alarm_at, levels, images, serve_below, serve_below_by]
       additionalProperties: false
       properties:
         id: { type: string, pattern: "^mem_" }
@@ -765,6 +765,7 @@ components:
         alarm: { type: [string, "null"], description: "the last thing it did that no honest controller does: term_too_far or log_went_back" }
         alarm_at: { type: [string, "null"], format: date-time }
         levels: { type: array, items: { type: string, enum: [normal, isolated] }, description: the levels that it offers }
+        images: { type: array, items: { $ref: "#/components/schemas/ImageName" }, description: "the images that it offers, as it told them in its last call; standard alone where it told none" }
         serve_below: { type: string, enum: ["", normal], description: "the level at which it serves a run that asks for a higher one than it offers; empty: it refuses such a run" }
         serve_below_by: { type: [string, "null"], description: who sent the change that set serve_below }
         note: { type: string, description: "there with serve_below: what that means for the runs" }
@@ -824,6 +825,11 @@ components:
         round: { type: integer, minimum: 0 }
         term: { type: integer, minimum: 0 }
         log_head: { type: integer, minimum: 0, description: "a counter that rises with every write of its log" }
+        images: { type: array, maxItems: 200, items: { $ref: "#/components/schemas/ImageName" }, description: "the images for commands in the policy of its cluster; without it the standard image alone" }
+    ImageName:
+      type: string
+      pattern: "^[a-z0-9][a-z0-9._-]{0,62}$"
+      description: "The name of an image in the policy of a cluster. Its administrator says what the name means. standard is the one that every cluster should have. 409 image_unavailable where no place offers it."
     CallAnswer:
       type: object
       required: [version, round, state, changes]

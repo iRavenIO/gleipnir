@@ -82,7 +82,7 @@ func (c *Controller) look(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.most, c.API.tags = p.Status.MaxRuns, nil
+	c.most, c.API.tags, c.API.images = p.Status.MaxRuns, nil, p.images()
 	for level, base := range baseLevels {
 		if slices.Contains(p.Status.Levels, base) {
 			c.API.tags = append(c.API.tags, members.OwnTags+"level="+level)

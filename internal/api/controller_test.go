@@ -49,7 +49,7 @@ func openCluster(t *testing.T) *cluster {
 	c := &cluster{clusters: openClusters(t), stores: placement.Memory(0)}
 	c.kube = kubetest.New(t, c.clock)
 	c.kube.Set("/apis/aviary.iraven.io/v1alpha1/clusterpolicies/aviary",
-		fields{"spec": fields{"levels": []any{fields{"name": "container"}}, "images": []any{fields{"name": "standard"}}},
+		fields{"spec": fields{"levels": []any{fields{"name": "container"}}, "images": []any{fields{"name": "standard", "for": []any{"command"}}, fields{"name": "python", "for": []any{"command"}}}},
 			"status": fields{"levels": []any{"container"}, "maxRuns": 2}})
 	c.kube.Set(secretPath, fields{"metadata": fields{"name": ctl.SecretName}})
 	c.kube.Set(memberPath, fields{"metadata": fields{"name": ctl.MemberName}, "spec": fields{"address": "a.example.com:8443"}})
@@ -365,6 +365,8 @@ func TestController_ARoundThatIsNotSigned(t *testing.T) {
 	c.confirm()
 	c.until("it leads", func() bool { return c.shows("leads") == true })
 	require.Equal(t, []any{"gleipnir.iraven.io/level=normal"}, c.shows("tags"))
+	_, listed := c.call(c.me, "GET", membersPath, "", "")
+	require.Equal(t, []any{"standard", "python"}, listed["members"].([]any)[0].(map[string]any)["images"])
 	require.Equal(t, "", c.shows("alarm"))
 	require.NotNil(t, c.shows("lastContact"))
 

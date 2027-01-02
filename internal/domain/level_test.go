@@ -17,14 +17,14 @@ func TestOffer_Give(t *testing.T) {
 	}{
 		"offered":                      {Offer{Levels: normal}, "normal", false, got("normal", "normal", "")},
 		"offered, exact":               {Offer{Levels: both}, "isolated", true, got("isolated", "isolated", "")},
-		"offered, though served below": {Offer{both, "normal", "usr_a"}, "isolated", false, got("isolated", "isolated", "")},
-		"served below":                 {Offer{normal, "normal", "usr_a"}, "isolated", false, got("normal", "isolated", "usr_a")},
-		"served below, normal asked":   {Offer{normal, "normal", "usr_a"}, "normal", false, got("normal", "normal", "")},
-		"served below, exact":          {Offer{normal, "normal", "usr_a"}, "isolated", true, GivenLevel{}},
+		"offered, though served below": {Offer{Levels: both, ServeBelow: "normal", By: "usr_a"}, "isolated", false, got("isolated", "isolated", "")},
+		"served below":                 {Offer{Levels: normal, ServeBelow: "normal", By: "usr_a"}, "isolated", false, got("normal", "isolated", "usr_a")},
+		"served below, normal asked":   {Offer{Levels: normal, ServeBelow: "normal", By: "usr_a"}, "normal", false, got("normal", "normal", "")},
+		"served below, exact":          {Offer{Levels: normal, ServeBelow: "normal", By: "usr_a"}, "isolated", true, GivenLevel{}},
 		"missing":                      {Offer{Levels: normal}, "isolated", false, GivenLevel{}},
 		"missing, exact":               {Offer{Levels: normal}, "isolated", true, GivenLevel{}},
 		"never above":                  {Offer{Levels: isolated}, "normal", false, GivenLevel{}},
-		"nothing below is there":       {Offer{isolated[:0], "normal", "usr_a"}, "isolated", false, GivenLevel{}},
+		"nothing below is there":       {Offer{Levels: isolated[:0], ServeBelow: "normal", By: "usr_a"}, "isolated", false, GivenLevel{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			given, ok := c.offer.Give(c.asked, c.exact)

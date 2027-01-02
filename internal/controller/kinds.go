@@ -167,13 +167,17 @@ type baseRunState struct {
 	} `json:"failure"`
 }
 
+// baseCommand is the kind of program that is a command, and the word of the policy for the images of one.
+const baseCommand = "command"
+
 type basePolicy struct {
 	Spec struct {
 		Levels []struct {
 			Name string `json:"name"`
 		} `json:"levels"`
 		Images []struct {
-			Name string `json:"name"`
+			Name string   `json:"name"`
+			For  []string `json:"for"`
 		} `json:"images"`
 	} `json:"spec"`
 	Status struct {

@@ -22,10 +22,12 @@ type Member struct {
 	ServeBelowBy     string
 	Kind             string
 	Measured, Stated []string
-	Protocol         int64
-	Version          string
-	LastCall         *int64
-	CreatedAt        int64
+	// Images are the names that it told, or nil.
+	Images    []string
+	Protocol  int64
+	Version   string
+	LastCall  *int64
+	CreatedAt int64
 	// The rest is what the member said of itself in its last call, and the last thing it did that no honest one does.
 	Free, Round, Term, ListVersion, LogHead *int64
 	Checked, Alarm                          *string
@@ -64,23 +66,23 @@ func (s *Store) Join(ctx context.Context, word string, m Member, keyHash string)
 
 func (s *Store) members(ctx context.Context, sql string, args ...any) ([]Member, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, kind, state, address, vote, public_key, core_pin, tags_measured, tags_stated, tags_granted," +
-		" protocol, version, last_call, created_at, free, round, term, list_version, log_head, checked, alarm, alarm_at, levels, serve_below, COALESCE(serve_below_by, '') FROM gleipnir_members" + sql, Args: args})
+		" protocol, version, last_call, created_at, free, round, term, list_version, log_head, checked, alarm, alarm_at, levels, serve_below, COALESCE(serve_below_by, ''), COALESCE(images, 'null') FROM gleipnir_members" + sql, Args: args})
 	if err != nil {
 		return nil, err
 	}
 	var out []Member
 	for rows.Next() {
 		var m Member
-		var state, pin, measured, stated, granted, levels string
+		var state, pin, measured, stated, granted, levels, images string
 		var vote int64
 		if err := rows.Scan(&m.ID, &m.Kind, &state, &m.Address, &vote, &m.PublicKey, &pin, &measured, &stated, &granted,
 			&m.Protocol, &m.Version, &m.LastCall, &m.CreatedAt,
-			&m.Free, &m.Round, &m.Term, &m.ListVersion, &m.LogHead, &m.Checked, &m.Alarm, &m.AlarmAt, &levels, &m.ServeBelow, &m.ServeBelowBy); err != nil {
+			&m.Free, &m.Round, &m.Term, &m.ListVersion, &m.LogHead, &m.Checked, &m.Alarm, &m.AlarmAt, &levels, &m.ServeBelow, &m.ServeBelowBy, &images); err != nil {
 			return nil, err
 		}
 		m.State, m.Vote = members.State(state), vote == 1
 		if err := errors.Join(json.Unmarshal([]byte(pin), &m.CorePin), json.Unmarshal([]byte(measured), &m.Measured),
-			json.Unmarshal([]byte(stated), &m.Stated), json.Unmarshal([]byte(granted), &m.Tags), json.Unmarshal([]byte(levels), &m.Levels)); err != nil {
+			json.Unmarshal([]byte(stated), &m.Stated), json.Unmarshal([]byte(granted), &m.Tags), json.Unmarshal([]byte(levels), &m.Levels), json.Unmarshal([]byte(images), &m.Images)); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -91,6 +93,16 @@ func (s *Store) members(ctx context.Context, sql string, args ...any) ([]Member,
 // Members lists all members, the oldest first.
 func (s *Store) Members(ctx context.Context) ([]Member, error) {
 	return s.members(ctx, " WHERE tenant_id = ? ORDER BY created_at, id", s.Tenant)
+}
+
+// Images gives the names of the images that a member told, or nil.
+func (s *Store) Images(ctx context.Context, id string) (told []string, err error) {
+	var images string
+	if err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COALESCE(images, 'null') FROM gleipnir_members WHERE tenant_id = ? AND id = ?",
+		Args: []any{s.Tenant, id}}, &images); err != nil {
+		return nil, err
+	}
+	return told, json.Unmarshal([]byte(images), &told)
 }
 
 // ServeBelowBy gives the administrator who let a member serve runs at a lower level, or nothing.
@@ -116,6 +128,8 @@ type Said struct {
 	// Members is the version of the list that it has.
 	Members, Free, Round, Term, LogHead int64
 	Tags                                []string
+	// Images are the names of the images that it offers, or nil if it says nothing of them.
+	Images []string
 	// Check is the result of its own check, as JSON, or nothing.
 	Check json.RawMessage
 }
@@ -126,9 +140,17 @@ func (s *Store) Called(ctx context.Context, id string, m Said) error {
 	if err != nil {
 		return err
 	}
+	var images any
+	if m.Images != nil {
+		b, err := json.Marshal(m.Images)
+		if err != nil {
+			return err
+		}
+		images = string(b)
+	}
 	_, err = s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_members SET last_call = ?, protocol = ?, tags_measured = ?, checked = ?, free = ?, round = ?," +
-		" term = ?, list_version = ?, log_head = ? WHERE tenant_id = ? AND id = ?",
-		Args: []any{s.now(), m.Protocol, string(tags), orNull(string(m.Check)), m.Free, m.Round, m.Term, m.Members, m.LogHead, s.Tenant, id}})
+		" term = ?, list_version = ?, log_head = ?, images = ? WHERE tenant_id = ? AND id = ?",
+		Args: []any{s.now(), m.Protocol, string(tags), orNull(string(m.Check)), m.Free, m.Round, m.Term, m.Members, m.LogHead, images, s.Tenant, id}})
 	return err
 }
 

@@ -22,9 +22,11 @@ const (
 // Levels are all that there are.
 func Levels() []string { return []string{LevelNormal, LevelIsolated} }
 
-// Offer is what a place does with the level of a run.
+// Offer is what a place has for a run: its levels and its images.
 type Offer struct {
 	Levels []string
+	// Images are the names that the place told, or nil if it told none.
+	Images []string
 	// ServeBelow is empty or LevelNormal: the level at which a run that asks for LevelIsolated runs where that one is missing.
 	ServeBelow string
 	// By is the administrator who set ServeBelow.
