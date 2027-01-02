@@ -139,4 +139,9 @@ type basePolicy struct {
 			Name string `json:"name"`
 		} `json:"images"`
 	} `json:"spec"`
+	Status struct {
+		// Levels are those that the base found to work, and MaxRuns is how many runs it lets live at once. One more is refused and does not wait.
+		Levels  []string `json:"levels"`
+		MaxRuns int      `json:"maxRuns"`
+	} `json:"status"`
 }

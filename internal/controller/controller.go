@@ -29,6 +29,8 @@ const (
 	// keepAssignment is how long an assignment is kept after its end.
 	keepAssignment = time.Hour
 	mostCause      = 2048
+	// restFor is how long the place of a run is not given away after its end. The base counts a run until it has begun to remove what is left of it.
+	restFor = 10 * time.Second
 )
 
 // ErrOver says that this copy must end: another one keeps the log, or nobody knows what the last write did. The next copy goes on from the objects.
@@ -70,8 +72,8 @@ type Controller struct {
 	remembered int64
 	contact    time.Time
 	shown      MemberState
-	// others is how many runs of older rounds still live here.
-	others int
+	// others is how many runs of older rounds still live here, resting how many ended a moment ago, and most how many the base lets live.
+	others, resting, most int
 }
 
 // telling is what the installation was told last of a run.
@@ -258,12 +260,20 @@ func (c *Controller) lead(ctx context.Context) error {
 	return failed
 }
 
+// places is how many runs may live here: what was set, and never more than the base lets live.
+func (c *Controller) places() int {
+	if c.most > 0 {
+		return min(c.Room, c.most)
+	}
+	return c.Room
+}
+
 // room is how many more runs may be taken in.
 func (c *Controller) room() int {
 	if c.drain {
 		return 0
 	}
-	n := c.Room - c.others
+	n := c.places() - c.others - c.resting
 	for _, i := range c.log.Items() {
 		if i.State == "" || i.State == placement.Placed {
 			n--
@@ -504,7 +514,7 @@ func (c *Controller) work(ctx context.Context) error {
 		c.told = map[string]telling{}
 	}
 	var failed error
-	there, free, others := map[string]bool{}, c.Room, 0
+	there, free, others, resting := map[string]bool{}, c.places(), 0, 0
 	for _, space := range c.Spaces() {
 		all, err := kube.ListKind[Assignment](ctx, c.Work.Kube, Assignments, space)
 		if err != nil {
@@ -514,6 +524,9 @@ func (c *Controller) work(ctx context.Context) error {
 		for _, a := range all {
 			there[a.Spec.Run] = true
 			if a.Status.State == Reported {
+				if at := a.Status.EndedAt; at != nil && c.Work.Clock.Now().Sub(*at) < restFor {
+					resting++
+				}
 				failed = errors.Join(failed, c.sweep(ctx, space, a))
 				continue
 			}
@@ -529,7 +542,7 @@ func (c *Controller) work(ctx context.Context) error {
 			delete(c.told, run)
 		}
 	}
-	c.API.free, c.others = max(free, 0), others
+	c.API.free, c.others, c.resting = max(free-resting, 0), others, resting
 	return failed
 }
 

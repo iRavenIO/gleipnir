@@ -83,7 +83,7 @@ control="$(docker inspect "$cluster-control-plane" --format '{{.NetworkSettings.
 nodes="$(docker network inspect kind | jq -c '[.[0].IPAM.Config[].Subnet]')"
 jq -n --arg system "${image[system]}" --arg keeper "${image[keeper]}" --arg base "${image[base]}" \
   --arg control "$control/32" --argjson nodes "$nodes" --arg outside "$outside" '{
-    image: $system, keeperImage: $keeper,
+    image: $system, keeperImage: $keeper, maxRuns: 6,
     network: {
       clusterRanges: (["10.244.0.0/16", "10.96.0.0/16"] + $nodes),
       apiServer: {ranges: [$control, "10.96.0.1/32"], ports: [443, 6443]}},

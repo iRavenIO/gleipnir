@@ -159,7 +159,7 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 | `GLEIPNIR_JOIN_WORD_FILE` | the file with the word; needed until the cluster has joined |
 | `GLEIPNIR_CORE_KEYS` | the public keys of the core of this cluster, with commas between them |
 | `GLEIPNIR_RUNS_NAMESPACE` | the namespace for the runs; one for all owners in this version |
-| `GLEIPNIR_ROOM` | how many runs may live here at once, 10 if it is not set |
+| `GLEIPNIR_ROOM` | how many runs may live here at once, 10 if it is not set; never more than `maxRuns` of the base |
 | `GLEIPNIR_ACCOUNT` | the account of its pod, `gleipnir-controller` if it is not set |
 
 `kubectl get members.gleipnir.iraven.io` shows the id, the fingerprint to compare, the round, whether the log went back, and an alarm.
@@ -167,6 +167,8 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 - An alarm says that the installation named a round or a change that does not count. The log stays as it was. The alarm ends with the next answer that is right.
 - With `drain: true` in the `Member` nothing new comes here. What runs goes on.
 - The Secret holds the key of the cluster. If the controller dies between the join and the writing of the Secret, the word is used up: make a new one.
+- The base refuses a run when `maxRuns` of them live, and the refused run has then failed. So let nobody else make runs in this cluster.
+- One write of the log takes about 7 ms on the cluster of [`test/proof`](test/proof), and 95 of 100 take less than 8 ms.
 - A run with a folder or with named outputs ends as `interrupted` on a cluster in this version.
 
 **After a restore.** Write down the checkpoint that `gleipnir members list` prints, with every backup of the database. After an older database was put back:

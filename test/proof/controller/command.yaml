@@ -29,7 +29,7 @@ spec:
             - {name: GLEIPNIR_JOIN_WORD_FILE, value: /installation/word}
             - {name: GLEIPNIR_CORE_KEYS, value: "proof-key-of-the-core-of-this-cluster"}
             - {name: GLEIPNIR_RUNS_NAMESPACE, value: owners}
-            - {name: GLEIPNIR_ROOM, value: "6"}
+            - {name: GLEIPNIR_ROOM, value: "20"}
             - {name: GLEIPNIR_ACCOUNT, value: controller}
             - {name: SSL_CERT_FILE, value: /installation/certificate}
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
