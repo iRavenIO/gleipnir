@@ -12,6 +12,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/kube"
 	"github.com/iRavenIO/gleipnir/internal/members"
+	placecheck "github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/placement"
 	"github.com/iRavenIO/gleipnir/internal/raftstore"
 	"github.com/iRavenIO/odin/pkg/logx"
@@ -31,6 +32,9 @@ const (
 	mostCause      = 2048
 	// restFor is how long the place of a run is not given away after its end. The base counts a run until it has begun to remove what is left of it.
 	restFor = 10 * time.Second
+	// checkEvery is the time between two looks at the place, and checkAgain after one that refused it.
+	checkEvery = time.Hour
+	checkAgain = 5 * time.Minute
 )
 
 // ErrOver says that this copy must end: another one keeps the log, or nobody knows what the last write did. The next copy goes on from the objects.
@@ -57,6 +61,12 @@ type Controller struct {
 	Standing Standing
 	// Patience is how long the members go on without a leader, or 0 for the usual value.
 	Patience time.Duration
+	// Check looks at the cluster. It takes a while. Until its first result, and after one that refuses the place, no run is taken in. Nil: nobody looks.
+	Check func(ctx context.Context) placecheck.Check
+
+	checking  chan placecheck.Check
+	checked   *placecheck.Check
+	checkedAt time.Time
 
 	directory *members.Directory
 	list      *members.List
@@ -110,6 +120,32 @@ func (c *Controller) Run(ctx context.Context) error {
 	}
 }
 
+// inspect takes the result of a look at the place, and begins the next look when it is time. The work goes on meanwhile.
+func (c *Controller) inspect(ctx context.Context) {
+	if c.Check == nil {
+		return
+	}
+	select {
+	case r := <-c.checking:
+		c.checking, c.checked, c.API.check = nil, &r, r.Short()
+		for _, name := range r.Refused() {
+			logx.Event(ctx, "controller.place_not_ready", logx.ErrorKind(logx.Word(strings.ReplaceAll(strings.ToLower(name), " ", "_"))))
+		}
+	default:
+	}
+	every := checkEvery
+	if c.checked != nil && c.checked.Refused() != nil {
+		every = checkAgain
+	}
+	now := c.Work.Clock.Now()
+	if c.checking != nil || c.checked != nil && now.Sub(c.checkedAt) < every {
+		return
+	}
+	done := make(chan placecheck.Check, 1)
+	c.checking, c.checkedAt = done, now
+	go func() { done <- c.Check(ctx) }()
+}
+
 // kindOf names a fault without what it says.
 func kindOf(err error) logx.Word {
 	switch {
@@ -131,6 +167,7 @@ func (c *Controller) Close() {
 
 // Turn does once all that is to be done. What fails is done again in the next turn, and keeps nothing else from being done.
 func (c *Controller) Turn(ctx context.Context) error {
+	c.inspect(ctx)
 	failed := c.look(ctx)
 	if err := c.listen(ctx); err != nil {
 		if errors.Is(err, ErrOver) {
@@ -318,7 +355,7 @@ func (c *Controller) places() int {
 
 // room is how many more runs may be taken in.
 func (c *Controller) room() int {
-	if c.drain {
+	if c.drain || c.Check != nil && (c.checked == nil || c.checked.Refused() != nil) {
 		return 0
 	}
 	n := c.places() - c.others - c.resting

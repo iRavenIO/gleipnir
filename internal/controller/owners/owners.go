@@ -180,6 +180,44 @@ func (o *Owners) create(ctx context.Context, k kube.Kind, namespace string, in a
 	return nil
 }
 
+// Remove takes away all that Make made for an owner, with everything in the namespace. It can be repeated. The namespace goes some time later.
+func (o *Owners) Remove(ctx context.Context, space string) error {
+	if !Valid(space) {
+		return fmt.Errorf("owners: %q is not the name of an owner's namespace", space)
+	}
+	o.Forget(space)
+	var is struct {
+		Meta kube.Meta `json:"metadata"`
+	}
+	err := o.Kube.GetKind(ctx, namespaces, "", space, &is)
+	if err != nil && !errors.Is(err, kube.ErrNotFound) {
+		return err
+	}
+	if err == nil && is.Meta.Labels[Managed] != "true" {
+		return ErrForeign
+	}
+	// The controller may not read a binding. This one has the name of the namespace, and nobody else makes one of that form.
+	if err := o.Kube.DeleteKind(ctx, bindings, baseNamespace, space, ""); err != nil {
+		return fmt.Errorf("%s: %w", bindings.Plural, err)
+	}
+	if err == nil && is.Meta.Deleted == nil {
+		if err := o.Kube.DeleteKind(ctx, namespaces, "", space, is.Meta.UID); err != nil {
+			return fmt.Errorf("%s: %w", namespaces.Plural, err)
+		}
+	}
+	// The object goes last, so that an owner whose end was cut off is found again.
+	return o.Kube.DeleteKind(ctx, Kind, "", space, "")
+}
+
+// Gone tells whether the namespace of an owner is gone.
+func (o *Owners) Gone(ctx context.Context, space string) (bool, error) {
+	err := o.Kube.GetKind(ctx, namespaces, "", space, nil)
+	if errors.Is(err, kube.ErrNotFound) {
+		return true, nil
+	}
+	return false, err
+}
+
 func object(version, kind string, m kube.Meta, more map[string]any) map[string]any {
 	out := map[string]any{"apiVersion": version, "kind": kind, "metadata": m}
 	for k, v := range more {
@@ -202,7 +240,10 @@ func bind(name, kind, role string, to map[string]string) map[string]any {
 // only. Make comes first.
 func (o *Owners) As(space string) *kube.Client {
 	c := *o.Kube
-	c.Namespace = space
+	c.Namespace, c.As = space, ""
+	if c.Bare != nil {
+		c.HTTP = c.Bare
+	}
 	c.Token = func() (string, error) { return o.token(space) }
 	return &c
 }

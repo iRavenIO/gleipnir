@@ -20,6 +20,12 @@ func main() {
 		membersCommand(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == checkPlace {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+		status := checkMain(ctx, os.Args[2:])
+		stop()
+		os.Exit(status)
+	}
 	var command string
 	if len(os.Args) == 2 {
 		command = os.Args[1]
@@ -30,7 +36,7 @@ func main() {
 		return
 	case command == "controller" || command == app.Migrate || command == app.NewListKey || slices.Contains(app.Services, command):
 	default:
-		fmt.Fprintln(os.Stderr, "usage: gleipnir api|follow|controller|migrate|new-list-key|members|version")
+		fmt.Fprintln(os.Stderr, "usage: gleipnir api|follow|controller|migrate|new-list-key|members|check-place|version")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)

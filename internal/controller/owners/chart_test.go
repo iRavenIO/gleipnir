@@ -95,38 +95,7 @@ func rights(objects []fields) map[string]map[string]string {
 
 func TestChart_TheRightsAndNoMore(t *testing.T) {
 	_, objects := chart(t, "gleipnir", nil)
-	const (
-		ours = "create get list watch update patch delete"
-		rbac = "rbac.authorization.k8s.io/"
-	)
-	require.Equal(t, map[string]map[string]string{
-		"gleipnir-controller": {
-			"gleipnir.iraven.io/owners": ours, "gleipnir.iraven.io/owners/status": ours,
-			"gleipnir.iraven.io/assignments": ours, "gleipnir.iraven.io/assignments/status": ours,
-			"aviary.iraven.io/clusterpolicies": "get list",
-			"namespaces":                       "create get delete",
-			"serviceaccounts":                  "create",
-			"resourcequotas":                   "create",
-			rbac + "rolebindings":              "create delete",
-			rbac + "clusterroles " + roleOwner: "bind",
-			rbac + "clusterroles " + roleKeys:  "bind",
-			rbac + "clusterroles " + roleToken: "bind",
-		},
-		baseNamespace + "/gleipnir-controller": {rbac + "roles " + roleBase: "bind"},
-		"gleipnir/gleipnir-controller": {
-			"gleipnir.iraven.io/members": "get list watch patch", "gleipnir.iraven.io/members/status": "get list watch patch",
-			"secrets gleipnir-member":    "get patch",
-			"configmaps":                 "create get list update delete",
-			"coordination.k8s.io/leases": "create", "coordination.k8s.io/leases gleipnir-controller": "get patch",
-		},
-		roleOwner: {
-			"aviary.iraven.io/runs":        "create get list watch patch delete use",
-			"aviary.iraven.io/runaccesses": "create get list delete",
-			"secrets":                      "create get delete",
-		},
-		roleKeys:  {"secrets": "get"},
-		roleToken: {"serviceaccounts/token " + Account: "create"},
-	}, rights(objects))
+	require.Equal(t, Rights("gleipnir"), Roles(rights(objects)))
 	for _, o := range objects {
 		if o["kind"] != "ClusterRoleBinding" && o["kind"] != "RoleBinding" {
 			continue
@@ -162,7 +131,7 @@ func TestChart_TheRuleSeesAllThatTheControllerWrites(t *testing.T) {
 		for what, verbs := range of {
 			kind, _, _ := strings.Cut(what, " ")
 			group, _, _ := strings.Cut(kind, "/")
-			if !strings.ContainsAny(verbs, "cud") || verbs == "bind" || verbs == "get list" {
+			if !strings.ContainsAny(verbs, "cud") || verbs == "bind" || verbs == "get list" || verbs == "list" || verbs == "get" {
 				continue
 			}
 			require.True(t, held[kind] || held[group+"/*/*"], "%s: %s", role, kind)
@@ -182,10 +151,12 @@ func TestChart_OtherNames(t *testing.T) {
 	for _, want := range []string{"system:serviceaccount:elsewhere:speaker", "'elsewhere', 'speaker'", "'birds', 'keeper'", "== 'guest'", "== 'birds'"} {
 		require.Contains(t, strings.Join(strings.Fields(string(rule)), " "), want)
 	}
+	// The rules of the base have names that nobody chooses.
+	text = strings.ReplaceAll(text, "[aviary-runs, aviary-namespaces, aviary-operator]", "")
 	for _, usual := range []string{"aviary-system", "aviary-operator", "aviary-client"} {
 		require.NotContains(t, text, usual)
 	}
 	all := slices.Collect(maps.Keys(rights(objects)))
 	slices.Sort(all)
-	require.Equal(t, []string{"birds/gleipnir-controller", "elsewhere/gleipnir-controller", "gleipnir-controller", roleOwner, roleKeys, roleToken}, all)
+	require.Equal(t, []string{"birds/gleipnir-controller", "elsewhere/gleipnir-controller", "gleipnir-controller", roleOwner, roleKeys, roleToken, "kube-system/gleipnir-controller"}, all)
 }

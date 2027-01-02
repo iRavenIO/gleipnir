@@ -16,6 +16,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/members"
+	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
@@ -558,6 +559,13 @@ func (h *Handlers) cluster(r *http.Request, id string) (store.Place, error) {
 	for _, e := range list.Members {
 		if e.State != members.Active || id != "" && id != e.ID {
 			continue
+		}
+		said, err := h.Store.Checked(r.Context(), e.ID)
+		if err != nil {
+			return store.Place{}, err
+		}
+		if !place.Ready(said) {
+			return store.Place{}, errs.New("place_not_ready")
 		}
 		at := store.Place{ID: e.ID, Kind: store.KindCluster, Offer: domain.Offer{Levels: e.Offers(), ServeBelow: e.ServeBelow}}
 		if at.Images, err = h.Store.Images(r.Context(), e.ID); err == nil && e.ServeBelow != "" {

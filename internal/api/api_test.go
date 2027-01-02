@@ -308,3 +308,19 @@ func TestCallers_WhoIsRefused(t *testing.T) {
 	b.server.Down(true)
 	b.refused("store_unavailable", 503, me, "GET", runs, "", "")
 }
+
+// A caller says what to run and never how the cluster does it.
+func TestCreate_NothingOfTheCluster(t *testing.T) {
+	b := open(t)
+	b.place()
+	me := b.admin()
+	for _, more := range []string{`"pod_template":{}`, `"podTemplate":{}`, `"labels":{"a":"b"}`, `"annotations":{"a":"b"}`, `"runtime_class":"a"`, `"namespace":"a"`,
+		`"node":"a"`, `"limits":{"time_seconds":60,"cpu":"1"}`} {
+		b.refused("invalid_request", 400, me, "POST", runs, ids.New("run"), `{"kind":"command","image":"standard","command":["true"],`+more+`}`)
+	}
+	for _, image := range []string{"example.com/a:1", "standard@sha256:0", "a/b"} {
+		b.refused("invalid_request", 400, me, "POST", runs, ids.New("run"), `{"kind":"command","image":"`+image+`","command":["true"]}`)
+	}
+	status, _ := b.call(me, "POST", runs, ids.New("run"), `{"kind":"command","image":"standard","command":["true"]}`)
+	require.Equal(t, 201, status)
+}

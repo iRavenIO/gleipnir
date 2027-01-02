@@ -15,6 +15,10 @@ rules:
   - {apiGroups: [""], resources: [serviceaccounts, resourcequotas], verbs: [create]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [create, delete]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [gleipnir-owner, gleipnir-owner-keys, gleipnir-owner-token], verbs: [bind]}
+  # What the check of the place reads, beside the policy of the base.
+  - {apiGroups: [""], resources: [nodes], verbs: [list]}
+  - {apiGroups: [admissionregistration.k8s.io], resources: [mutatingwebhookconfigurations], verbs: [list]}
+  - {apiGroups: [admissionregistration.k8s.io], resources: [validatingadmissionpolicies, validatingadmissionpolicybindings], resourceNames: [aviary-runs, aviary-namespaces, aviary-operator], verbs: [get]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -32,6 +36,19 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata: {name: gleipnir-controller, namespace: "{{ .Values.base.namespace }}"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gleipnir-controller}
+subjects: [{kind: ServiceAccount, name: "{{ .Values.account }}", namespace: "{{ .Release.Namespace }}"}]
+---
+# Whether the cluster keeps its objects in etcd shows only in the pod of it, which has the name of its node. The check of the place asks for it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: gleipnir-controller, namespace: kube-system}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: gleipnir-controller, namespace: kube-system}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gleipnir-controller}
 subjects: [{kind: ServiceAccount, name: "{{ .Values.account }}", namespace: "{{ .Release.Namespace }}"}]
 ---

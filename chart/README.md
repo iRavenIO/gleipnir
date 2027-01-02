@@ -31,6 +31,11 @@ few own objects. For everybody the rule refuses:
 - a token of an owner that holds longer than 600 seconds
 - a Secret in an owner's namespace that is not of the type `Opaque`
 
+## What the controller reads beside its work
+
+For the check of the place the controller may list the nodes and the mutating webhooks, read the three admission rules of Aviary by name, and read a pod in
+`kube-system` by its name. The last one shows whether the cluster runs etcd. `gleipnir check-place` tells whether all rights are there, and names those beyond.
+
 ## What this does not do
 
 - An administrator of the cluster reads everything there, and so does every account with rights on Secrets, tokens or role bindings for the

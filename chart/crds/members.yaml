@@ -20,6 +20,7 @@ spec:
         - {name: Went back, type: boolean, jsonPath: .status.went_back}
         - {name: Contact, type: date, jsonPath: .status.lastContact}
         - {name: Alarm, type: string, jsonPath: .status.alarm}
+        - {name: Missing, type: string, jsonPath: .status.missing}
       schema:
         openAPIV3Schema:
           type: object
@@ -48,3 +49,4 @@ spec:
                 leads: {type: boolean}
                 went_back: {type: boolean}
                 alarm: {type: string, maxLength: 1024}
+                missing: {type: array, maxItems: 64, items: {type: string, maxLength: 64}}

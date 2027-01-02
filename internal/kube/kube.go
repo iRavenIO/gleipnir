@@ -47,7 +47,21 @@ type Client struct {
 	Authority []byte
 	// Token gives the credential for one call: that of a pod changes while it runs.
 	Token func() (string, error)
+	// As is the account for which an administrator speaks, or empty. Bare is the connection without the certificate of an administrator, for a
+	// call with the token of somebody else. Nil: HTTP has none.
+	As   string
+	Bare *http.Client
 }
+
+// Refusal is the word of the API server when it took a call and will not do it. What it says can hold parts of the object.
+type Refusal struct {
+	Status  int
+	Message string
+}
+
+func (r Refusal) Error() string { return fmt.Sprintf("%v: status %d", ErrRefused, r.Status) }
+
+func (r Refusal) Unwrap() error { return ErrRefused }
 
 const value = "value"
 
@@ -171,7 +185,12 @@ func (c *Client) send(ctx context.Context, method, at string, q url.Values, in, 
 	if err != nil {
 		return fmt.Errorf("%w: the credential cannot be read", ErrRefused)
 	}
-	r.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	if c.As != "" {
+		r.Header.Set("Impersonate-User", c.As)
+	}
 	r.Header.Set("Content-Type", "application/json")
 	if method == "PATCH" {
 		r.Header.Set("Content-Type", "application/merge-patch+json")
@@ -204,7 +223,11 @@ func (c *Client) send(ctx context.Context, method, at string, q url.Values, in, 
 	case res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusRequestTimeout:
 		return fmt.Errorf("%w: status %d", ErrDoubt, res.StatusCode)
 	case res.StatusCode >= 300:
-		return fmt.Errorf("%w: status %d", ErrRefused, res.StatusCode)
+		var status struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(b, &status)
+		return Refusal{res.StatusCode, status.Message}
 	case out == nil:
 		return nil
 	}

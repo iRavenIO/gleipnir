@@ -9,6 +9,7 @@ object of the kind `Run` into pods. Of Gleipnir, the work of the controller runs
 | `base.commit` | The commit of Aviary that everything is built from. Another base is a change of this one line |
 | `kind.yaml` | The three nodes |
 | `controller/` | The tests of the controller's work, of the walls between owners, and of each refusal of the rule in [`chart`](../../chart) |
+| `small.yaml`, `plain.conflist` | A cluster with one node, and a network plugin for it that keeps no rules. The check of a place must refuse it |
 | `proof.sh` | Builds the images, installs the chart of Aviary and runs the tests |
 
 It needs an arm64 machine with Docker, Go, git, kubectl, helm, jq, python3 and kind 0.24 or newer. It takes about twelve minutes on the
@@ -23,6 +24,8 @@ internet. `OUTSIDE` names another.
 3. What happens when the state of a `Run` goes back.
 4. An `Assignment` ([`chart/crds`](../../chart/crds)) becomes a `Run` and gets its end: well, with a status, stopped, at its limit of time, and refused by name. Two copies that work by turns make one `Run`. Nothing of them is left.
 5. The gateway of a run takes the credential that the controller sealed to it, and the program starts. Its variables, its files and the objects of the cluster do not hold it. No call to an installation is made: the gateway trusts public authorities only, and the test has none.
+
+The check of a place runs on both clusters. On the one with three nodes it finds nothing missing, and names the rule, the binding and the right that are then taken away. On the small one it names every thing that is missing, in one run.
 
 ## When the state of a run goes back
 

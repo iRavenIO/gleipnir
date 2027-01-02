@@ -23,6 +23,8 @@ import (
 )
 
 const (
+	usualAccount = "gleipnir-controller"
+
 	usualRoom = 10
 	mostRoom  = 1000
 )
@@ -117,7 +119,7 @@ func (s *speaker) run(ctx context.Context) error {
 		_, _ = fmt.Fprintf(s.out, "This cluster is the member %s. `kubectl get members.gleipnir.iraven.io` shows its fingerprint, for the administrator who confirms it.\n", me.ID)
 		api.Key, files.API.Key = me.Key, me.Key
 		c := &controller.Controller{Member: me.ID, API: api, Trust: me.Trust, Room: room, Home: s.kube.Namespace, Remember: me.Remember,
-			Standing: me.Standing, Patience: patience,
+			Standing: me.Standing, Patience: patience, Check: s.theCheck(all),
 			Work: &controller.Work{Kube: s.kube, Owners: all, Clock: s.clock, Files: files},
 			Stores: func(ctx context.Context, round uint64) (placement.Stores, error) {
 				return raftstore.Open(ctx, s.kube, s.clock, round, raftstore.Patience)
@@ -131,5 +133,5 @@ func (s *speaker) account() string {
 	if v := s.env("GLEIPNIR_ACCOUNT"); v != "" {
 		return v
 	}
-	return "gleipnir-controller"
+	return usualAccount
 }
