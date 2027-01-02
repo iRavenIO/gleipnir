@@ -36,6 +36,7 @@ type baseRule struct {
 	ID              string   `json:"id"`
 	Host            string   `json:"host"`
 	Methods         []string `json:"methods"`
+	Paths           []string `json:"paths,omitempty"`
 	MaxRequestBytes int64    `json:"maxRequestBytes"`
 }
 
@@ -58,14 +59,55 @@ func hostOf(address string) (string, error) {
 	return u.Hostname(), nil
 }
 
-// reaches gives the secret of a run at the installation, and the rule that opens the way there.
-func reaches(address string) ([]baseSecret, []baseRule, error) {
-	host, err := hostOf(address)
-	if err != nil {
-		return nil, nil, err
+// equipped tells whether the gateway of a run gets anything to put into its calls.
+func (s AssignmentSpec) equipped() bool { return s.Installation != "" || len(s.Keys) > 0 }
+
+// reaches gives the secrets of a run, and the rules that open the ways to their hosts: that of its credential at the installation, and
+// those of its keys.
+func reaches(s AssignmentSpec) (secrets []baseSecret, rules []baseRule, err error) {
+	if s.Installation != "" {
+		host, err := hostOf(s.Installation)
+		if err != nil {
+			return nil, nil, err
+		}
+		secrets = append(secrets, baseSecret{secretName, baseSecretUse{[]string{host}, "authorization", bearerForm, tokenVariable}})
+		rules = append(rules, baseRule{ID: secretName, Host: host, Methods: []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}, MaxRequestBytes: mostBody})
 	}
-	rule := baseRule{ID: secretName, Host: host, Methods: []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}, MaxRequestBytes: mostBody}
-	return []baseSecret{{Name: secretName, Use: baseSecretUse{Hosts: []string{host}, Header: "authorization", Format: bearerForm, Variable: tokenVariable}}}, []baseRule{rule}, nil
+	for _, k := range s.Keys {
+		secrets = append(secrets, baseSecret{k.Name, baseSecretUse{[]string{k.Host}, k.Header, k.Prefix + "{secret}", k.Variable}})
+		rules = append(rules, baseRule{ID: k.Name, Host: k.Host, Methods: k.Methods, Paths: k.Paths, MaxRequestBytes: mostBody})
+	}
+	return secrets, rules, nil
+}
+
+// values gives what the gateway of a run puts into its calls, by the names of the secrets. It is kept nowhere.
+func (f *Files) values(ctx context.Context, s AssignmentSpec) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	if s.Installation != "" {
+		token, err := f.API.credential(ctx, s.Run, s.Number)
+		switch code(err) {
+		case "credential_ended", "scopes_refused":
+			return nil, final("credential_ended: the credential of the run could not be renewed before its program began.")
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[secretName] = []byte(token)
+	}
+	if len(s.Keys) == 0 {
+		return out, nil
+	}
+	keys, err := f.API.keys(ctx, s.Run, s.Number)
+	if code(err) == "keys_ended" {
+		return nil, final("keys_ended: the run that gave the keys ended before the program of this one began.")
+	}
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range keys {
+		out[name] = []byte(value)
+	}
+	return out, nil
 }
 
 // digestOf stands for the request of a run that the controller makes.
@@ -78,21 +120,20 @@ func digestOf(s baseSpec) (string, error) {
 // Equip is part of Carrier.
 func (f *Files) Equip(a Assignment, uid, id, digest string) string {
 	done, err := f.do(a.Spec.Run, "credential", bringWithin, false, func(ctx context.Context, c *carried) error {
-		host, err := hostOf(a.Spec.Installation)
+		named, _, err := reaches(a.Spec)
 		if err != nil {
 			return err
 		}
-		token, err := f.API.credential(ctx, a.Spec.Run, a.Spec.Number)
-		switch code(err) {
-		case "credential_ended", "scopes_refused":
-			return final("credential_ended: the credential of the run could not be renewed before its program began.")
-		}
+		values, err := f.values(ctx, a.Spec)
 		if err != nil {
 			return err
 		}
-		secrets := []client.Secret{{Name: secretName, Use: client.SecretUse{Hosts: []string{host}, Header: "authorization", Format: bearerForm, Variable: tokenVariable}}}
+		secrets := make([]client.Secret, len(named))
+		for i, s := range named {
+			secrets[i] = client.Secret{Name: s.Name, Use: client.SecretUse{Hosts: s.Use.Hosts, Header: s.Use.Header, Format: s.Use.Format, Variable: s.Use.Variable}}
+		}
 		return f.open(ctx, c, a, uid, func(b Base) error {
-			return b.SendSecrets(ctx, client.Created(id, digest), secrets, map[string][]byte{secretName: []byte(token)})
+			return b.SendSecrets(ctx, client.Created(id, digest), secrets, values)
 		})
 	})
 	if !done || err == nil {
@@ -102,5 +143,5 @@ func (f *Files) Equip(a Assignment, uid, id, digest string) string {
 	if errors.As(err, &stays) {
 		return err.Error()
 	}
-	return "The credential of the run could not be brought to its gateway."
+	return "The credential or the keys of the run could not be brought to its gateway."
 }

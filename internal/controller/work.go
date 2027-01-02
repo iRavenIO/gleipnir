@@ -37,7 +37,7 @@ type Carrier interface {
 	Folder(a Assignment) (*BaseFolder, error)
 	// Bring gives the folder to a run that waits for it. Once it did, a repeat does nothing.
 	Bring(a Assignment, uid, id string)
-	// Equip gives the credential of a run to its gateway, before the program begins. Once it did, a repeat does nothing. cause says why the
+	// Equip gives the credential and the keys of a run to its gateway, before the program begins. Once it did, a repeat does nothing. cause says why the
 	// run can have none.
 	Equip(a Assignment, uid, id, digest string) (cause string)
 	// Result brings the result of a run that ended to the installation. lost says what of it is not kept.
@@ -122,12 +122,12 @@ func (w *Work) make(ctx context.Context, as *kube.Client, a Assignment) (Assignm
 	if folder != nil {
 		in.Spec.Inputs = &baseInputs{Files: folder}
 	}
-	if a.Spec.Installation != "" {
+	if a.Spec.equipped() {
 		if w.Files == nil {
-			return w.end(ctx, a, End{State: domain.Failed, Cause: "This cluster cannot give a run a credential."})
+			return w.end(ctx, a, End{State: domain.Failed, Cause: "This cluster cannot give a run a credential or a key."})
 		}
 		var rules []baseRule
-		if in.Spec.Secrets, rules, err = reaches(a.Spec.Installation); err != nil {
+		if in.Spec.Secrets, rules, err = reaches(a.Spec); err != nil {
 			return w.end(ctx, a, End{State: domain.Failed, Cause: err.Error()})
 		}
 		in.Spec.Settings["run.network.allow"] = rules
@@ -222,8 +222,8 @@ func (w *Work) follow(ctx context.Context, as *kube.Client, a Assignment, r base
 			next.Ending = timeCause(a)
 		case a.Spec.Folder != nil && next.StartedAt == nil && w.Clock.Now().Sub(a.Spec.MakeBefore) >= bringWithin:
 			next.Ending = "The folder could not be brought to the cluster in time."
-		case a.Spec.Installation != "" && next.StartedAt == nil && w.Clock.Now().Sub(a.Spec.MakeBefore) >= bringWithin:
-			next.Ending = "The credential of the run could not be brought to its gateway in time."
+		case a.Spec.equipped() && next.StartedAt == nil && w.Clock.Now().Sub(a.Spec.MakeBefore) >= bringWithin:
+			next.Ending = "The credential or the keys of the run could not be brought to its gateway in time."
 		}
 	}
 	if next != a.Status {
@@ -234,7 +234,7 @@ func (w *Work) follow(ctx context.Context, as *kube.Client, a Assignment, r base
 		w.Files.Output(a, r.Meta.UID, r.Status.ID, false)
 		w.Files.Calls(a, r.Meta.UID, r.Status.ID)
 	}
-	if a.Spec.Installation != "" && next.Ending == "" && r.Status.State == "waiting" {
+	if a.Spec.equipped() && next.Ending == "" && r.Status.State == "waiting" {
 		if cause := w.Files.Equip(a, r.Meta.UID, r.Status.ID, r.Spec.RequestDigest); cause != "" {
 			next.Ending = cause
 			return w.say(ctx, a, next)

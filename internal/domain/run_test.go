@@ -36,7 +36,7 @@ func TestRequest_Check(t *testing.T) {
 		return Request{Kind: "command", Level: "normal", Image: "standard", Command: []string{"true"}, Limits: Limits{TimeSeconds: 1},
 			Inputs: Inputs{Workspace: &Upload{3 << 30, digest}}, Outputs: []string{"a/report.json", "b"}}
 	}
-	require.Empty(t, good().Check())
+	require.Empty(t, good().Check(false))
 	for want, change := range map[string][]func(*Request){
 		"kind":  {func(r *Request) { r.Kind = "" }, func(r *Request) { r.Kind = "agent" }},
 		"level": {func(r *Request) { r.Level = "other" }},
@@ -59,7 +59,7 @@ func TestRequest_Check(t *testing.T) {
 		for i, f := range change {
 			r := good()
 			f(&r)
-			require.Equal(t, want, r.Check(), "%s %d", want, i)
+			require.Equal(t, want, r.Check(false), "%s %d", want, i)
 		}
 	}
 }

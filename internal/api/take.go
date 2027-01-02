@@ -360,7 +360,9 @@ func (h *Handlers) needs(w http.ResponseWriter, r *http.Request) error {
 		Workspace []piece `json:"workspace"`
 		// Installation is the address that the program reaches, for a run that may.
 		Installation string `json:"installation,omitempty"`
-	}{run.ID, spaces[run.Owner], run.Kind, run.Level, run.Image, run.Command, run.Limits, run.Inputs, run.Outputs, pieces, h.reached(run)})
+		// Keys are those that the gateway of the run puts into calls, without their values.
+		Keys []domain.Key `json:"keys,omitempty"`
+	}{run.ID, spaces[run.Owner], run.Kind, run.Level, run.Image, run.Command, run.Limits, run.Inputs, run.Outputs, pieces, h.reached(run), run.Keys})
 }
 
 // folderPiece sends one piece of the folder to the member that fetched the needs, also after it made the run, since the

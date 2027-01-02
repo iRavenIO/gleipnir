@@ -24,6 +24,18 @@ func (s *Store) Credential(ctx context.Context, run string) (c domain.SealedCred
 	return c, json.Unmarshal([]byte(scopes), &c.Scopes)
 }
 
+// KeyValues gives the sealed values of the keys of a run, and the run that they are sealed for: the run itself, or the one that started it
+// and passed them on. Once that one has ended there are none.
+func (s *Store) KeyValues(ctx context.Context, run string) (sealed, of string, err error) {
+	err = s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT g.key_values, g.id FROM gleipnir_runs r JOIN gleipnir_runs g" +
+		" ON g.tenant_id = r.tenant_id AND g.id = COALESCE(r.parent, r.id) WHERE r.tenant_id = ? AND r.id = ? AND g.key_values IS NOT NULL",
+		Args: []any{s.Tenant, run}}, &sealed, &of)
+	if errs.Is(err, "not_found") {
+		return "", "", nil
+	}
+	return sealed, of, err
+}
+
 // SetCredential replaces the credential of a run that has one, if the new one ends later.
 func (s *Store) SetCredential(ctx context.Context, run string, c domain.SealedCredential) error {
 	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_runs SET credential = ?, credential_ends_at = ?" +

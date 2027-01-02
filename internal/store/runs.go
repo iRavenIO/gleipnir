@@ -9,7 +9,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
-const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, ''), COALESCE(parent, ''), COALESCE(origin, ''), scopes, COALESCE(late, '')," +
+const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, ''), COALESCE(parent, ''), COALESCE(origin, ''), scopes, given_keys, COALESCE(late, '')," +
 	" CASE state WHEN 'lost' THEN (SELECT COALESCE(p.contact_at, p.ended_at) FROM gleipnir_placements p WHERE p.run_id = gleipnir_runs.id AND p.state = 'lost') END FROM gleipnir_runs"
 
 // ended are the states behind which nothing comes. told are those that the member of the run gave: after lost its own word still counts.
@@ -26,15 +26,15 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 	out := []domain.Run{}
 	for rows.Next() {
 		var r domain.Run
-		var command, limits, inputs, outputs, state, bound, origin, scopes, late string
+		var command, limits, inputs, outputs, state, bound, origin, scopes, keys, late string
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Kind, &r.Level, &r.Image, &command, &limits, &r.Place, &inputs, &outputs, &state, &r.Cause,
-			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &bound, &r.Asked, &r.LoweredBy, &r.Parent, &origin, &scopes, &late, &r.ContactAt); err != nil {
+			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &bound, &r.Asked, &r.LoweredBy, &r.Parent, &origin, &scopes, &keys, &late, &r.ContactAt); err != nil {
 			return nil, err
 		}
 		r.State = domain.State(state)
 		if err := errors.Join(json.Unmarshal([]byte(command), &r.Command), json.Unmarshal([]byte(limits), &r.Limits),
 			json.Unmarshal([]byte(inputs), &r.Inputs), json.Unmarshal([]byte(outputs), &r.Outputs), json.Unmarshal([]byte(bound), &r.Bound),
-			json.Unmarshal([]byte(scopes), &r.Scopes)); err != nil {
+			json.Unmarshal([]byte(scopes), &r.Scopes), json.Unmarshal([]byte(keys), &r.Keys)); err != nil {
 			return nil, err
 		}
 		if origin != "" {
@@ -54,13 +54,13 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 
 // Create puts a run into the queue. The same key with the same hash gives the run that is there. A parent that has ended or is to
 // stop starts nothing. A run with an origin has no key: the origin gives the run that it has, whatever that one was asked for. has is
-// the credential of a run with scopes.
-func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string, has ...domain.SealedCredential) (domain.Run, error) {
+// what the run is given: the credential of a run with scopes, and the values of its keys.
+func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string, has ...domain.Sealed) (domain.Run, error) {
 	if r.Outputs == nil {
 		r.Outputs = []string{}
 	}
-	var texts [6]string
-	for i, v := range []any{r.Command, r.Limits, r.Inputs, r.Outputs, append([]string{}, r.Bound...), append([]string{}, r.Scopes...)} {
+	var texts [7]string
+	for i, v := range []any{r.Command, r.Limits, r.Inputs, r.Outputs, append([]string{}, r.Bound...), append([]string{}, r.Scopes...), append([]domain.Key{}, r.Keys...)} {
 		b, err := json.Marshal(v)
 		if err != nil {
 			return domain.Run{}, err
@@ -71,10 +71,13 @@ func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string, has 
 		r.Asked = r.Level
 	}
 	now := s.now()
-	var token *string
+	var token, values *string
 	var tokenEnds *int64
-	if len(has) > 0 {
-		token, tokenEnds = &has[0].Sealed, &has[0].Ends
+	for _, h := range has {
+		if c := h.Credential; c != nil {
+			token, tokenEnds = &c.Sealed, &c.Ends
+		}
+		values = orNull(h.KeyValues)
 	}
 	var stmts []rq.Stmt
 	var origin *string
@@ -91,11 +94,11 @@ func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string, has 
 	}
 	if _, err := s.DB.Exec(ctx, append(stmts,
 		rq.Stmt{SQL: "INSERT INTO gleipnir_runs (id, owner, kind, level, image, command, limits, inputs, outputs, place, state, idempotency_key, request_hash," +
-			" tenant_id, created_at, updated_at, bound, level_asked, level_lowered_by, parent, origin, scopes, credential, credential_ends_at, marks) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json_array(json(?))" +
+			" tenant_id, created_at, updated_at, bound, level_asked, level_lowered_by, parent, origin, scopes, credential, credential_ends_at, given_keys, key_values, marks) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json_array(json(?))" +
 			" WHERE (? = '' OR EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND owner = ? AND id = ? AND stop_asked_at IS NULL AND state NOT IN " + ended + "))" + free +
 			" ON CONFLICT DO NOTHING",
 			Args: append([]any{r.ID, r.Owner, r.Kind, r.Level, r.Image, texts[0], texts[1], texts[2], texts[3], r.Place, string(domain.Queued),
-				key, hash, s.Tenant, now, now, texts[4], r.Asked, orNull(r.LoweredBy), orNull(r.Parent), origin, texts[5], token, tokenEnds,
+				key, hash, s.Tenant, now, now, texts[4], r.Asked, orNull(r.LoweredBy), orNull(r.Parent), origin, texts[5], token, tokenEnds, texts[6], values,
 				mark{Position: 1, At: now, State: string(domain.Queued), Level: r.Level, Asked: r.Asked, LoweredBy: r.LoweredBy}.text(),
 				r.Parent, s.Tenant, r.Owner, r.Parent}, of...)},
 	)...); err != nil {
@@ -215,6 +218,9 @@ func (s *Store) Move(ctx context.Context, m Move) error {
 	marks, args := "json_insert(marks, '$[#]', json(?))", []any{mark{Position: m.Position, At: now, State: string(m.To), Cause: orNull(m.Cause), Doubt: m.Doubt}.text()}
 	if m.LeftOut > 0 {
 		marks, args = "json_insert(marks, '$[#]', json(?), '$[#]', json(?))", append([]any{mark{Position: m.Position - 1, At: now, Bytes: m.LeftOut}.text()}, args...)
+	}
+	if endedAt != nil {
+		marks += ", key_values = NULL"
 	}
 	sql := "UPDATE gleipnir_runs SET marks = " + marks + ", state = ?, cause = ?, updated_at = ?, ended_at = ?, exit_status = ?" +
 		" WHERE tenant_id = ? AND id = ? AND state = ?"

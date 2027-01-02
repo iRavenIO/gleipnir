@@ -590,7 +590,7 @@ func (s *Store) endUnknown(id, still string, stands []any) []rq.Stmt {
 	return []rq.Stmt{
 		{SQL: "UPDATE gleipnir_runs SET marks = json_insert(marks, '$[#]', json_set(json(?), '$.position'," +
 			" CASE state WHEN ? THEN 0 ELSE COALESCE(json_extract(marks, '$[#-1].position'), 0) + 1 END))," +
-			" state = ?, cause = ?, updated_at = ?, ended_at = ? WHERE tenant_id = ? AND id = ? AND state IN " + live + " AND " + still,
+			" state = ?, cause = ?, updated_at = ?, ended_at = ?, key_values = NULL WHERE tenant_id = ? AND id = ? AND state IN " + live + " AND " + still,
 			Args: append([]any{mark{At: now, State: over, Cause: &cause}.text(), string(domain.Running), over, cause, now, now, s.Tenant, id}, stands...)},
 		{SQL: "UPDATE gleipnir_placements SET state = ?, ended_at = ? WHERE tenant_id = ? AND run_id = ? AND state = ? AND " + still,
 			Args: append([]any{string(domain.PlacementLost), now, s.Tenant, id, string(domain.Placed)}, stands...)},

@@ -216,6 +216,8 @@ type needs struct {
 	} `json:"workspace"`
 	// Installation is there for a run whose program may call the installation.
 	Installation string `json:"installation"`
+	// Keys are those that the gateway of the run puts into calls.
+	Keys []domain.Key `json:"keys"`
 }
 
 func at(run, number, what string) string { return "runs/" + run + "/" + number + "/" + what }
@@ -234,6 +236,15 @@ func (i *Installation) credential(ctx context.Context, run, number string) (toke
 		err = errBroke
 	}
 	return out.Token, err
+}
+
+// keys gives the values of the keys of a run. They are never written down.
+func (i *Installation) keys(ctx context.Context, run, number string) (map[string]string, error) {
+	var out struct {
+		Values map[string]string `json:"values"`
+	}
+	err := i.call(ctx, "POST", at(run, number, "keys"), nil, &out)
+	return out.Values, err
 }
 
 // folderPiece writes one piece of the folder to w.

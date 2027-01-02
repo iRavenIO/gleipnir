@@ -462,6 +462,8 @@ func TestCommand(t *testing.T) {
 		}
 	})
 
+	t.Run("a key for one run", i.giveKey)
+
 	t.Run("children end with their parent", i.children)
 
 	t.Run("owners", i.owners)

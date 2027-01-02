@@ -87,8 +87,11 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 			in.Limits.TimeSeconds = domain.MostReachTime
 		}
 	}
-	if field := in.Check(); field != "" {
+	if field := in.Check(by != nil); field != "" {
 		return httpx.Invalid(field)
+	}
+	if err := h.mayGive(r, in, by); err != nil {
+		return err
 	}
 	// A repeat gets its run also when the places have changed since.
 	var first *domain.Run
@@ -135,20 +138,24 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 			bound = []string{at.ID}
 		}
 		id := ids.New("run")
+		keys, values, err := h.give(r, id, in.Keys, at, by)
+		if err != nil {
+			return err
+		}
 		has, err := h.begin(r, id, in.Scopes, at, by)
 		if err != nil {
 			return err
 		}
 		run := domain.Run{ID: id, Origin: in.Origin, Owner: owner, Kind: in.Kind, Parent: parent, GivenLevel: level, Image: in.Image,
-			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound, Scopes: in.Scopes}
+			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound, Scopes: in.Scopes, Keys: keys}
 		made, err := h.Ledger.Lowered(r.Context(), run, func() (domain.Run, error) {
-			made, err := h.Store.Create(r.Context(), run, key, hash, has...)
+			made, err := h.Store.Create(r.Context(), run, key, hash, domain.Sealed{Credential: has, KeyValues: values})
 			if err != nil {
 				return made, fault(err)
 			}
 			return made, nil
 		})
-		if len(has) > 0 && (err != nil || made.ID != id) {
+		if has != nil && (err != nil || made.ID != id) {
 			// Another create with the same key was first. A store that did not answer may still have the run: then its credential is
 			// gone, and the run ends with that cause.
 			h.Credentials.End(context.WithoutCancel(r.Context()), id)

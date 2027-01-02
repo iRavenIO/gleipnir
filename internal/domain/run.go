@@ -85,10 +85,13 @@ type Request struct {
 	Origin *Origin `json:"origin,omitempty"`
 	// Scopes are what the program may do in the installation, for the user who starts the run.
 	Scopes []string `json:"scopes,omitempty"`
+	// Keys are for this run alone. Only a create has their values.
+	Keys []GivenKey `json:"keys,omitempty"`
 }
 
-// Check returns the first field that is not allowed, or an empty string.
-func (r Request) Check() string {
+// Check returns the first field that is not allowed, or an empty string. It fills in what the keys leave out. child tells that another run
+// makes the request.
+func (r Request) Check(child bool) string {
 	switch {
 	case !kinds[r.Kind]:
 		return "kind"
@@ -106,6 +109,9 @@ func (r Request) Check() string {
 		return "scopes"
 	case len(r.Scopes) > 0 && r.Limits.TimeSeconds > MostReachTime:
 		return "limits.time_seconds"
+	}
+	if field := checkKeys(r.Keys, child); field != "" {
+		return field
 	}
 	if r.Origin != nil {
 		if field := r.Origin.Check(); field != "" {
@@ -175,7 +181,9 @@ type Run struct {
 	// Origin says for what a program started the run, or is nil.
 	Origin *Origin
 	// Scopes are what the program may do in the installation.
-	Scopes  []string
+	Scopes []string
+	// Keys are those that the gateway of the run puts into calls, without their values.
+	Keys    []Key
 	Command []string
 	Limits  Limits
 	Place   string

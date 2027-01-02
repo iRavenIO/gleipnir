@@ -116,7 +116,7 @@ An administrator sets two settings:
 How a program calls the installation:
 
 - It sends `Authorization: Bearer $ODIN_TOKEN` to the address of the installation. The variable holds a placeholder, and the gateway puts the credential in its place. A call with another `Authorization` is refused, and one without any goes on without a credential.
-- This address is all that the run reaches. One request has at most 1 GiB.
+- This address is all that the run reaches, beside the hosts of its [keys](#a-key-for-one-run). One request has at most 1 GiB.
 - The address has a name, `https` on port 443, and a certificate of a public authority: the gateway trusts no other.
 - The S3 door of Muninn takes the same header in place of a signature, from the version after 0.8.0. The gateway refuses a client that signs its requests, as S3 clients do by themselves.
 - An administrator of the cluster writes `secrets: sealed` in the policy of Aviary. Its default refuses every key, and such a run then ends as `failed` with `not_offered`.
@@ -125,6 +125,25 @@ How a program calls the installation:
 The controller gets the credential when the gateway of the run is there, seals it to this gateway, and writes it nowhere.
 
 The key service needs the key `odin-gleipnir-credentials`, with which the service `api` may seal and open. The service `follow` has an account of its own, `gleipnir-follow`. It alone may use the key `odin-gleipnir-signing`, with which the list of the members is signed.
+
+## A key for one run
+
+A program in a closed box can also call one host of the internet with a key, and never have the key. The create gives it, and it holds for this run alone:
+
+```json
+"keys": [{"name": "model", "variable": "MODEL_KEY", "host": "api.example.com", "header": "x-api-key",
+          "methods": ["POST"], "paths": ["/v1/messages"], "value": "..."}]
+```
+
+- The variable holds a placeholder. The program sends it in the header, and the gateway of the run puts the value in its place: in this header, for this host, for these methods and paths. The run reaches no other host by it.
+- Without `header` it is `authorization` with `Bearer ` before the value. Without `methods` it is all but `OPTIONS`. `paths` are needed: `*` stands for one part, and `**` at the end for the rest.
+- A run has at most eight keys, one for a host. A value has 8 to 16,384 characters of ASCII, without spaces and line ends.
+- It needs a cluster: without one the create gets `403 keys_refused`. An administrator of the cluster writes `secrets: sealed` in the policy of Aviary, as above. The host has a certificate of a public authority and answers on port 443.
+- The caller is an administrator or an owner, or a key with the scope `gleipnir.key.give` beside `gleipnir.run.create`.
+- Gleipnir keeps the value sealed, gives it only to the cluster that has the run, and only until the program runs. No answer, event, log line or error holds it. It goes from the database in the same write that ends the run.
+- A run that starts a run passes a key on by its name: `"keys": [{"name": "model"}]`. The child has the same host, methods and paths, and never more. Without that it has no key.
+
+A key for a database, for SSH or for a protocol that signs its requests cannot be hidden in this way.
 
 ## The events of a run
 

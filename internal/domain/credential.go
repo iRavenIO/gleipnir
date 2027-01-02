@@ -23,6 +23,12 @@ type SealedCredential struct {
 	Parent string
 }
 
+// Sealed is what a run is given when it is written: a credential if it has scopes, and the sealed values of its keys if it has any.
+type Sealed struct {
+	Credential *SealedCredential
+	KeyValues  string
+}
+
 // covers tells whether a run with these scopes has this one too: by its name, or by the same scope without the one thing that it names.
 func covers(has []string, scope string) bool {
 	whole, _, _ := strings.Cut(scope, ":")

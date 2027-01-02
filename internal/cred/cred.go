@@ -2,6 +2,7 @@ package cred
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -28,6 +29,8 @@ type KeyService interface {
 type Table interface {
 	// Credential gives that of a run, and an empty one if it has none.
 	Credential(ctx context.Context, run string) (domain.SealedCredential, error)
+	// KeyValues gives the sealed values of the keys of a run, and the run that they are sealed for. None are left once that one has ended.
+	KeyValues(ctx context.Context, run string) (sealed, of string, err error)
 	// SetCredential replaces that of a run that has one if the new one ends later.
 	SetCredential(ctx context.Context, run string, c domain.SealedCredential) error
 	// Ending lists runs that have not begun and whose credential ends before a time.
@@ -90,6 +93,50 @@ func (k *Keeper) begun(ctx context.Context, run string, c Credential, err error)
 		k.End(context.WithoutCancel(ctx), run)
 	}
 	return sealed, err
+}
+
+// keysPlace is what the values of the keys of a run belong to.
+func (k *Keeper) keysPlace(run string) string {
+	return "gleipnir_runs/" + k.Tenant + "/" + run + "/keys"
+}
+
+// SealKeys seals the values of the keys of a run that is about to be written.
+func (k *Keeper) SealKeys(ctx context.Context, run string, values map[string]string) (string, error) {
+	text, err := json.Marshal(values)
+	if err != nil {
+		return "", err
+	}
+	defer clear(text)
+	return k.Keys.Seal(ctx, sealKey, text, k.keysPlace(run))
+}
+
+// HandKeys gives the values of the keys that a run has, for the cluster that is about to begin the run.
+func (k *Keeper) HandKeys(ctx context.Context, run domain.Run) (map[string]string, error) {
+	sealed, of, err := k.Table.KeyValues(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	if sealed == "" {
+		return nil, &Refused{"ended"}
+	}
+	text, err := k.Keys.Open(ctx, sealKey, sealed, k.keysPlace(of))
+	if err != nil {
+		return nil, err
+	}
+	defer clear(text)
+	var all map[string]string
+	if json.Unmarshal(text, &all) != nil {
+		// The error of the reader could tell a part of a value.
+		return nil, errors.New("cred: the values of the keys cannot be read")
+	}
+	out := make(map[string]string, len(run.Keys))
+	for _, key := range run.Keys {
+		if all[key.Name] == "" {
+			return nil, errors.New("cred: a key of the run has no value")
+		}
+		out[key.Name] = all[key.Name]
+	}
+	return out, nil
 }
 
 // End ends the credential of a run that was not written. One that cannot be ended now ends by itself within the hour.

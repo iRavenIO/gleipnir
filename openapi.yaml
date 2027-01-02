@@ -536,6 +536,27 @@ paths:
                   token: { type: string }
                   expires_in: { type: integer, description: the seconds until it ends }
         "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/runs/{id}/{number}/keys:
+    post:
+      operationId: handRunKeys
+      summary: For the member that has the run, the values of its keys
+      description: "After the needs were fetched, and until the program runs. The member sends them sealed to the gateway of the run and keeps them nowhere. 404 for a run without keys, 409 run_started, 409 keys_ended once the run that gave them has ended, 503 keys_unavailable"
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      responses:
+        "200":
+          description: the values, by the names of the keys
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [values]
+                additionalProperties: false
+                properties:
+                  values: { type: object, additionalProperties: { type: string } }
+        "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}:
     get:
       operationId: getPlacedRunWorkspace
@@ -762,7 +783,39 @@ components:
         inputs: { $ref: "#/components/schemas/Inputs" }
         outputs: { $ref: "#/components/schemas/Outputs" }
         scopes: { $ref: "#/components/schemas/Scopes" }
+        keys:
+          type: array
+          maxItems: 8
+          items: { $ref: "#/components/schemas/GivenKey" }
+          description: "keys for this run alone, each for one host (gleipnir.key.give). Only a run on a cluster can have them: 403 keys_refused. 503 keys_unavailable. A run that starts a run names keys that it has itself, and no value and no rule; another name is 403 wider_than_parent"
         origin: { $ref: "#/components/schemas/Origin" }
+    GivenKey:
+      type: object
+      required: [name]
+      additionalProperties: false
+      description: "a key whose value the gateway of the run puts into one header of the calls to one host. The program has only a placeholder, in a variable. A user or a key gives name, variable, host, paths and value. A run gives the name, and a variable if it is to be another one"
+      properties:
+        name: { type: string, pattern: "^[a-z][a-z0-9-]{0,62}$", description: "installation is taken" }
+        variable: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,127}$", description: "the variable of the program that holds the placeholder. ODIN_TOKEN is taken" }
+        host: { type: string, maxLength: 253, description: "the whole name of a host, in small letters. The run reaches it with https on port 443, and a host has one key" }
+        header: { type: string, pattern: "^[a-z0-9-]{1,64}$", default: authorization }
+        prefix: { type: string, pattern: "^[ -z|~]{0,32}$", description: "what stands before the value. Without it \"Bearer \" in the header authorization, and nothing in another one" }
+        methods: { type: array, items: { type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS] }, description: "without it all but OPTIONS" }
+        paths: { type: array, minItems: 1, maxItems: 64, items: { type: string, maxLength: 1024 }, description: "the paths that the run may call. * stands for one part, and ** at the end for the rest" }
+        value: { type: string, minLength: 8, maxLength: 16384, pattern: "^[!-~]+$", writeOnly: true, description: "no answer, event, log line or error ever holds it. It is kept sealed until the run has ended" }
+    Key:
+      type: object
+      required: [name, variable, host, header, prefix, methods, paths]
+      additionalProperties: false
+      description: a key of a run, without its value
+      properties:
+        name: { type: string }
+        variable: { type: string }
+        host: { type: string }
+        header: { type: string }
+        prefix: { type: string }
+        methods: { type: array, items: { type: string } }
+        paths: { type: array, items: { type: string } }
     Scopes:
       type: array
       maxItems: 100
@@ -1054,6 +1107,7 @@ components:
               bytes: { type: integer }
               sha256: { type: string }
         installation: { type: string, description: "the address at which the program finds the installation. It is there only for a run that has a credential" }
+        keys: { type: array, items: { $ref: "#/components/schemas/Key" } }
     MemberRuns:
       type: object
       required: [runs, next_cursor]
@@ -1147,6 +1201,7 @@ components:
         inputs: { $ref: "#/components/schemas/Inputs" }
         outputs: { $ref: "#/components/schemas/Outputs" }
         scopes: { $ref: "#/components/schemas/Scopes" }
+        keys: { type: array, items: { $ref: "#/components/schemas/Key" } }
         state: { $ref: "#/components/schemas/State" }
         cause: { type: [string, "null"], description: one sentence that says why the run ended }
         created_at: { type: string, format: date-time }

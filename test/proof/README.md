@@ -24,6 +24,7 @@ internet. `OUTSIDE` names another.
 3. What happens when the state of a `Run` goes back.
 4. An `Assignment` ([`chart/crds`](../../chart/crds)) becomes a `Run` and gets its end: well, with a status, stopped, at its limit of time, and refused by name. Two copies that work by turns make one `Run`. Nothing of them is left.
 5. The gateway of a run takes the credential that the controller sealed to it, and the program starts. Its variables, its files and the objects of the cluster do not hold it. No call to an installation is made: the gateway trusts public authorities only, and the test has none.
+6. The gateway of a run puts the value of a key into a call to its host and path, and a public host that repeats its headers got it. The box has only a placeholder. With another path, another header or another host the value does not come. This needs the public host to answer.
 
 The check of a place runs on both clusters. On the one with three nodes it finds nothing missing, and names the rule, the binding and the right that are then taken away. On the small one it names every thing that is missing, in one run.
 

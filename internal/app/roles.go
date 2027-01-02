@@ -7,6 +7,6 @@ import (
 
 func init() {
 	for _, role := range []string{"admin", "owner"} {
-		authz.RegisterRole(role, api.MayCreate, api.MayRead, api.MayControl, api.MayManage)
+		authz.RegisterRole(role, api.MayCreate, api.MayGiveKeys, api.MayRead, api.MayControl, api.MayManage)
 	}
 }

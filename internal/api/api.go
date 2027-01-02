@@ -18,9 +18,11 @@ import (
 
 // The permissions of who runs something. Each reaches the caller's own runs only.
 const (
-	MayCreate  = "gleipnir.run.create"
-	MayRead    = "gleipnir.run.read"
-	MayControl = "gleipnir.run.control"
+	MayCreate = "gleipnir.run.create"
+	// MayGiveKeys lets a create give the run keys, beside MayCreate.
+	MayGiveKeys = "gleipnir.key.give"
+	MayRead     = "gleipnir.run.read"
+	MayControl  = "gleipnir.run.control"
 )
 
 // MayManage is the permission of who takes clusters in and lets them go.
@@ -87,6 +89,7 @@ func (h *Handlers) Routes(rt *authz.Router) {
 		"POST /gleipnir/member/v1/events":                                     h.memberEvents,
 		"GET /gleipnir/member/v1/runs/{id}/{number}/needs":                    h.needs,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/credential":              h.credential,
+		"POST /gleipnir/member/v1/runs/{id}/{number}/keys":                    h.keys,
 		"GET /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}":     h.folderPiece,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/started":                 h.started,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/calls":                   h.calls,
@@ -152,6 +155,7 @@ type run struct {
 	Inputs    domain.Inputs `json:"inputs"`
 	Outputs   []string      `json:"outputs"`
 	Scopes    []string      `json:"scopes,omitempty"`
+	Keys      []domain.Key  `json:"keys,omitempty"`
 	State     domain.State  `json:"state"`
 	Cause     *string       `json:"cause"`
 	CreatedAt string        `json:"created_at"`
@@ -176,7 +180,7 @@ type lateEnd struct {
 
 func show(r domain.Run) run {
 	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, Parent: r.Parent, Origin: r.Origin, givenLevel: showLevel(&r.GivenLevel), Image: r.Image, Command: r.Command, Limits: r.Limits,
-		Place: r.Place, Inputs: r.Inputs, Outputs: r.Outputs, Scopes: r.Scopes, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
+		Place: r.Place, Inputs: r.Inputs, Outputs: r.Outputs, Scopes: r.Scopes, Keys: r.Keys, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
 	if r.EndedAt != nil {
 		at := moment(*r.EndedAt)
 		out.EndedAt = &at

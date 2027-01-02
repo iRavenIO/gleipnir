@@ -63,6 +63,8 @@ type AssignmentSpec struct {
 	Outputs []string `json:"outputs,omitempty"`
 	// Installation is the address of the installation, for a run whose program may call it.
 	Installation string `json:"installation,omitempty"`
+	// Keys are those that the gateway of the run puts into calls. Their values are never in an object of the cluster.
+	Keys []domain.Key `json:"keys,omitempty"`
 	// MakeBefore is when it is too late to make the run: the installation counts on that when it calls a silent run lost.
 	MakeBefore time.Time `json:"makeBefore"`
 	// Stop is the cause for which the run is to end. It is the only field that changes, and only once.

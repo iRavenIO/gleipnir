@@ -26,7 +26,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/testkit"
 )
 
-func init() { authz.RegisterRole("admin", MayCreate, MayRead, MayControl, MayManage) }
+func init() { authz.RegisterRole("admin", MayCreate, MayGiveKeys, MayRead, MayControl, MayManage) }
 
 const (
 	runs = "/gleipnir/v1/runs"
