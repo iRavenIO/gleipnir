@@ -33,7 +33,7 @@ func InPod(files string, env func(string) string) (*Client, error) {
 	if err != nil {
 		return nil, errors.New("the namespace of this pod cannot be read")
 	}
-	return &Client{Server: "https://" + net.JoinHostPort(host, port), Namespace: strings.TrimSpace(string(namespace)),
+	return &Client{Server: "https://" + net.JoinHostPort(host, port), Namespace: strings.TrimSpace(string(namespace)), Authority: authority,
 		// The credential goes to this server and to no other.
 		HTTP: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 			ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second},

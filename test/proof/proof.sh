@@ -77,6 +77,8 @@ say "The chart, which first proves that the cluster enforces network policies"
 mkdir -m 700 "$work/core-keys"
 docker run --rm --user "$(id -u):$(id -g)" -v "$work/core-keys:/keys" --entrypoint /usr/local/bin/aviary-core \
   "${image[system]}" make-keys /keys >/dev/null
+docker run --rm --user "$(id -u):$(id -g)" -v "$work/core-keys:/keys:ro" --entrypoint /usr/local/bin/aviary-core \
+  "${image[system]}" identity /keys > "$work/identity"
 kubectl create namespace aviary-system
 kubectl -n aviary-system create secret generic aviary-core-keys --from-file="$work/core-keys"
 control="$(docker inspect "$cluster-control-plane" --format '{{.NetworkSettings.Networks.kind.IPAddress}}')"
@@ -175,6 +177,7 @@ back created 'del(.status, .metadata.finalizers)' 2
 
 say "The work of the controller, from an assignment to a run"
 kubectl create namespace gleipnir
+kubectl -n gleipnir create configmap core-identity --from-file=identity="$work/identity"
 kubectl create namespace owners
 kubectl create namespace measure
 kubectl -n measure create rolebinding measure --clusterrole=edit --serviceaccount=gleipnir:controller

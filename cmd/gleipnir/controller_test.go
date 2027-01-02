@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -15,11 +19,32 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/iRavenIO/aviary/go/core/runkey"
+	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/gleipnir/internal/controller"
 	"github.com/iRavenIO/gleipnir/internal/kubetest"
 	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/odin/pkg/clock"
 )
+
+// identityOf makes what a core shows of itself.
+func identityOf(t *testing.T) ([]byte, string) {
+	t.Helper()
+	one, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	two, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	point, err := two.PublicKey.Bytes()
+	require.NoError(t, err)
+	first, err := record.NewPublicKey(record.AlgMLDSA87, one.PublicKey().Bytes())
+	require.NoError(t, err)
+	second, err := record.NewPublicKey(record.AlgECDSAP384, point[1:])
+	require.NoError(t, err)
+	i := runkey.Identity{Keys: []record.PublicKey{first, second}}
+	b, err := i.Bytes()
+	require.NoError(t, err)
+	return b, i.Fingerprint()
+}
 
 func speaks(t *testing.T, more map[string]string) (*speaker, *kubetest.Server) {
 	t.Helper()
@@ -27,7 +52,12 @@ func speaks(t *testing.T, more map[string]string) (*speaker, *kubetest.Server) {
 	k.Set("/api/v1/namespaces/test/secrets/"+controller.SecretName, map[string]any{"metadata": map[string]any{"name": controller.SecretName}})
 	k.Set("/apis/gleipnir.iraven.io/v1alpha1/namespaces/test/members/"+controller.MemberName,
 		map[string]any{"metadata": map[string]any{"name": controller.MemberName}, "spec": map[string]any{}})
-	env := map[string]string{"GLEIPNIR_URL": "https://odin.example.com", "GLEIPNIR_RUNS_NAMESPACE": "runs", "GLEIPNIR_CORE_KEYS": strings.Repeat("k", 44)}
+	identity, fingerprint := identityOf(t)
+	file := filepath.Join(t.TempDir(), "identity")
+	require.NoError(t, os.WriteFile(file, identity, 0o600))
+	k.Set("/apis/aviary.iraven.io/v1alpha1/clusterpolicies/aviary", map[string]any{"spec": map[string]any{}, "status": map[string]any{"coreFingerprint": fingerprint}})
+	env := map[string]string{"GLEIPNIR_URL": "https://odin.example.com", "GLEIPNIR_RUNS_NAMESPACE": "runs", "GLEIPNIR_CORE_IDENTITY_FILE": file,
+		"GLEIPNIR_FILES_DIR": t.TempDir()}
 	for name, v := range more {
 		env[name] = v
 	}
@@ -36,15 +66,24 @@ func speaks(t *testing.T, more map[string]string) (*speaker, *kubetest.Server) {
 
 func TestController_WhatIsSetWrong(t *testing.T) {
 	for name, wrong := range map[string]map[string]string{
-		"GLEIPNIR_URL":            {"GLEIPNIR_URL": "http://odin.example.com"},
-		"GLEIPNIR_RUNS_NAMESPACE": {"GLEIPNIR_RUNS_NAMESPACE": "a/b"},
-		"GLEIPNIR_ROOM":           {"GLEIPNIR_ROOM": "0"},
-		"GLEIPNIR_CORE_KEYS":      {"GLEIPNIR_CORE_KEYS": "short"},
-		"GLEIPNIR_JOIN_WORD_FILE": {"GLEIPNIR_JOIN_WORD_FILE": "/is/not/there"},
+		"GLEIPNIR_URL":                {"GLEIPNIR_URL": "http://odin.example.com"},
+		"GLEIPNIR_RUNS_NAMESPACE":     {"GLEIPNIR_RUNS_NAMESPACE": "a/b"},
+		"GLEIPNIR_ROOM":               {"GLEIPNIR_ROOM": "0"},
+		"GLEIPNIR_CORE_IDENTITY_FILE": {"GLEIPNIR_CORE_IDENTITY_FILE": "/is/not/there"},
+		"GLEIPNIR_FILES_DIR":          {"GLEIPNIR_FILES_DIR": "/is/not/there"},
+		"GLEIPNIR_JOIN_WORD_FILE":     {"GLEIPNIR_JOIN_WORD_FILE": "/is/not/there"},
 	} {
 		s, _ := speaks(t, wrong)
 		require.ErrorContains(t, s.run(t.Context()), name)
 	}
+}
+
+func TestController_AnotherCore(t *testing.T) {
+	identity, _ := identityOf(t)
+	file := filepath.Join(t.TempDir(), "another")
+	require.NoError(t, os.WriteFile(file, identity, 0o600))
+	s, _ := speaks(t, map[string]string{"GLEIPNIR_CORE_IDENTITY_FILE": file})
+	require.ErrorContains(t, s.run(t.Context()), "cannot be trusted")
 }
 
 // The command joins once. It shows the fingerprint, and never the word or the key.

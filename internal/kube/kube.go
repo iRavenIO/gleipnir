@@ -43,6 +43,8 @@ type Client struct {
 	// Server is the address of the API server.
 	Server, Namespace string
 	HTTP              *http.Client
+	// Authority is the certificate that vouches for the server, for a connection that is not made here.
+	Authority []byte
 	// Token gives the credential for one call: that of a pod changes while it runs.
 	Token func() (string, error)
 }

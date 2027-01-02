@@ -33,6 +33,8 @@ type cluster struct {
 	kube    *kubetest.Server
 	stores  placement.Stores
 	now     *ctl.Controller
+	// core is the base behind its session. Without it no run has a folder or a result.
+	core *core
 }
 
 type fields = map[string]any
@@ -88,6 +90,16 @@ func (c *cluster) start() {
 		Work:   &ctl.Work{Kube: c.kube.Pod().Client, Clock: c.clock, Name: "controller"},
 		Stores: func(context.Context, uint64) (placement.Stores, error) { return c.stores, nil },
 		Space:  func(string) string { return space }, Spaces: func() []string { return []string{space} }}
+	if c.core != nil {
+		f := &ctl.Files{Kube: c.kube.Pod().Client, API: api, Base: c.core, PublicKey: "public", Name: "controller", Dir: c.t.TempDir(), Pause: time.Millisecond}
+		ctx, stop := context.WithCancel(c.t.Context())
+		if c.core.stop != nil {
+			c.core.stop() // the process before
+		}
+		c.core.stop = stop
+		require.NoError(c.t, f.Start(ctx))
+		c.now.Work.Files = f
+	}
 	now := c.now
 	c.t.Cleanup(now.Close)
 }
@@ -260,20 +272,6 @@ func TestController_AnAssignmentThatIsGone(t *testing.T) {
 	require.NoError(t, c.now.Work.Kube.DeleteKind(t.Context(), ctl.Assignments, space, ctl.NameOf(id), c.assignment(id)["metadata"].(fields)["uid"].(string)))
 	c.until("it ends", c.in(id, "interrupted"))
 	require.Nil(t, c.base(id))
-}
-
-// A run with a folder gets an end that says why, and so does one that is stopped before it is placed.
-func TestController_WhatItCannotRun(t *testing.T) {
-	c := openCluster(t)
-	me := c.person()
-	c.confirm()
-	id := c.ask(me, 1, `{"kind":"command","image":"standard","command":["true"],"outputs":["report.json"]}`)[0]
-	c.until("it ends", c.in(id, "interrupted"))
-	_, cause := c.state(id)
-	require.Contains(t, cause, "named outputs")
-	require.Nil(t, c.base(id))
-	next := c.ask(me, 1, long)[0]
-	c.until("the controller goes on", func() bool { return c.base(next) != nil })
 }
 
 // The database is put back from a backup of the moment before the second run. The controller tells what its log holds, ends the run that the

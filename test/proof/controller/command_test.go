@@ -3,16 +3,19 @@
 package controller
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -126,6 +129,14 @@ func (i *installation) call(method, path string, in any) (int, map[string]any) {
 	if in == nil {
 		b = nil
 	}
+	status, b := i.raw(method, path, b)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return status, out
+}
+
+func (i *installation) raw(method, path string, b []byte) (int, []byte) {
+	i.t.Helper()
 	r, err := http.NewRequestWithContext(i.t.Context(), method, i.url+"/gleipnir/v1/"+path, bytes.NewReader(b))
 	require.NoError(i.t, err)
 	r.Header.Set("Authorization", "Bearer "+i.issuer.Token(i.t, map[string]any{"role": "admin", "sub": i.person}))
@@ -134,9 +145,9 @@ func (i *installation) call(method, path string, in any) (int, map[string]any) {
 	res, err := i.web.Do(r)
 	require.NoError(i.t, err)
 	defer func() { _ = res.Body.Close() }()
-	var out map[string]any
-	_ = json.NewDecoder(res.Body).Decode(&out)
-	return res.StatusCode, out
+	b, err = io.ReadAll(res.Body)
+	require.NoError(i.t, err)
+	return res.StatusCode, b
 }
 
 func (i *installation) change(c members.Change) {
@@ -163,6 +174,26 @@ func (i *installation) ask(n int, command ...string) (made []string) {
 		made = append(made, out["id"].(string))
 	}
 	return made
+}
+
+// withFolder makes a run with a folder and sends the folder.
+func (i *installation) withFolder(folder []byte, outputs []string, command ...string) string {
+	i.t.Helper()
+	sum := sha256.Sum256(folder)
+	status, out := i.call("POST", "runs", map[string]any{"kind": "command", "image": domain.ImageStandard, "command": command, "outputs": append([]string{}, outputs...),
+		"inputs": map[string]any{"workspace": map[string]any{"bytes": len(folder), "sha256": hex.EncodeToString(sum[:])}}})
+	require.Equal(i.t, 201, status, out)
+	id := out["id"].(string)
+	status, b := i.raw("PUT", "runs/"+id+"/inputs/workspace?position=0", folder)
+	require.Equal(i.t, 200, status, string(b))
+	return id
+}
+
+func (i *installation) fetch(path string) []byte {
+	i.t.Helper()
+	status, b := i.raw("GET", path, nil)
+	require.Equal(i.t, 200, status, path)
+	return b
 }
 
 // states counts the runs by their state.
@@ -316,7 +347,7 @@ func TestCommand(t *testing.T) {
 	_, out = i.call("GET", "members", nil)
 	row := out["members"].([]any)[0].(map[string]any)
 	member := members.Entry{ID: row["id"].(string), State: members.Active, PublicKey: row["public_key"].(string),
-		CorePin: []string{"proof-key-of-the-core-of-this-cluster"}, Vote: true}
+		CorePin: []string{strings.TrimPrefix(kubectl(t, "", "get", "clusterpolicy", "aviary", "-o", "jsonpath={.status.coreFingerprint}"), "sha384:")}, Vote: true}
 	require.Equal(t, shows(t).ID, member.ID)
 	i.change(members.Change{Members: []members.Entry{member}})
 	i.until("it leads", 2*time.Minute, func() bool { return shows(t).Leads })
@@ -343,6 +374,8 @@ func TestCommand(t *testing.T) {
 		var placed int
 		require.NoError(t, i.store.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM gleipnir_placements"}, &placed))
 		require.Equal(t, 100, placed)
+		require.NoError(t, i.store.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM gleipnir_results WHERE number = 0"}, &placed))
+		require.Equal(t, 100, placed, "each run has its patch")
 		t.Logf("100 runs in %s", time.Since(began).Round(time.Second))
 	})
 
@@ -352,6 +385,39 @@ func TestCommand(t *testing.T) {
 		status, out := i.call("POST", "runs/"+run[0]+"/stop", nil)
 		require.Less(t, status, 300, out)
 		i.until("its end", 3*time.Minute, func() bool { return i.states(run)[string(domain.Interrupted)] == 1 })
+	})
+
+	t.Run("a folder in, and the result out", func(t *testing.T) {
+		var folder bytes.Buffer
+		w := tar.NewWriter(&folder)
+		for name, text := range map[string]string{"in.txt": "before\n", "stays.txt": "the same\n"} {
+			require.NoError(t, w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(text)), Typeflag: tar.TypeReg}))
+			_, _ = io.WriteString(w, text)
+		}
+		require.NoError(t, w.Close())
+		one := i.withFolder(folder.Bytes(), nil, "sh", "-c", "echo hi > a.txt")
+		two := i.withFolder(folder.Bytes(), []string{"out/big", "none"}, "sh", "-c", "cat in.txt && mkdir out && head -c 20000000 /dev/zero > out/big && echo after > in.txt && rm stays.txt")
+		i.until("both end well", 8*time.Minute, func() bool { return i.states([]string{one, two})[string(domain.Completed)] == 2 })
+		patch := string(i.fetch("runs/" + one + "/result/patch"))
+		require.Equal(t, 1, strings.Count(patch, "diff --git"), patch)
+		require.Contains(t, patch, "b/a.txt")
+		require.Contains(t, patch, "+hi")
+		patch = string(i.fetch("runs/" + two + "/result/patch"))
+		require.Contains(t, patch, "+after")
+		require.Contains(t, patch, "-the same")
+		require.Equal(t, make([]byte, 20000000), i.fetch("runs/"+two+"/result/out/big"))
+		_, out := i.call("GET", "runs/"+two+"/result", nil)
+		require.Len(t, out["outputs"], 1)
+	})
+
+	t.Run("a stop keeps the patch", func(t *testing.T) {
+		run := i.ask(1, "sh", "-c", "echo half > a.txt; sleep 800")
+		i.until("it runs", 4*time.Minute, func() bool { return i.states(run)[string(domain.Running)] == 1 })
+		time.Sleep(5 * time.Second)
+		status, out := i.call("POST", "runs/"+run[0]+"/stop", nil)
+		require.Less(t, status, 300, out)
+		i.until("its end", 4*time.Minute, func() bool { return i.states(run)[string(domain.Interrupted)] == 1 })
+		require.Contains(t, string(i.fetch("runs/"+run[0]+"/result/patch")), "+half")
 	})
 
 	t.Run("a new round while runs are placed", func(t *testing.T) {

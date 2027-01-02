@@ -29,6 +29,8 @@ spec:
                 - rule: >-
                     self.run == oldSelf.run && self.number == oldSelf.number && self.level == oldSelf.level && self.image == oldSelf.image
                     && self.command == oldSelf.command && self.timeSeconds == oldSelf.timeSeconds && self.makeBefore == oldSelf.makeBefore
+                    && has(self.folder) == has(oldSelf.folder) && (!has(self.folder) || self.folder == oldSelf.folder)
+                    && has(self.outputs) == has(oldSelf.outputs) && (!has(self.outputs) || self.outputs == oldSelf.outputs)
                   message: only stop can change
                 - rule: "!has(oldSelf.stop) || (has(self.stop) && self.stop == oldSelf.stop)"
                   message: the first stop stands
@@ -44,6 +46,20 @@ spec:
                   items: {type: string, maxLength: 131072}
                 timeSeconds: {type: integer, format: int64, minimum: 1, maximum: 86400}
                 makeBefore: {type: string, format: date-time}
+                folder:
+                  type: object
+                  required: [sha256, pieces]
+                  properties:
+                    sha256: {type: string, maxLength: 64}
+                    pieces:
+                      type: array
+                      minItems: 1
+                      maxItems: 10000
+                      items: {type: integer, format: int64, minimum: 1, maximum: 16777216}
+                outputs:
+                  type: array
+                  maxItems: 100
+                  items: {type: string, minLength: 1, maxLength: 4096}
                 stop: {type: string, minLength: 1, maxLength: 2048}
             status:
               type: object
