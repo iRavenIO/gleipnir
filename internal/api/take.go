@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/members"
@@ -255,15 +258,24 @@ func (h *Handlers) restored(w http.ResponseWriter, r *http.Request) error {
 
 // held reads the run and the number of the address for the member that calls. The number must be of the round that stands.
 func (h *Handlers) held(r *http.Request) (domain.Placement, error) {
+	p, round, err := h.had(r)
+	if err == nil && p.Number.Round != round {
+		err = errs.New("not_placed")
+	}
+	return p, err
+}
+
+// had is held for a number of any round, and gives the round that stands.
+func (h *Handlers) had(r *http.Request) (p domain.Placement, round int64, err error) {
 	e, list, err := h.confirmed(r)
 	if err != nil {
-		return domain.Placement{}, err
+		return p, 0, err
 	}
 	number, err := domain.ReadPlaceNumber(r.PathValue("number"))
-	if err != nil || !ids.Valid(r.PathValue("id"), "run") || number.Round != list.Round {
-		return domain.Placement{}, errs.New("not_placed")
+	if err != nil || !ids.Valid(r.PathValue("id"), "run") {
+		return p, 0, errs.New("not_placed")
 	}
-	return domain.Placement{Run: r.PathValue("id"), Member: e.ID, Number: number}, nil
+	return domain.Placement{Run: r.PathValue("id"), Member: e.ID, Number: number}, list.Round, nil
 }
 
 type piece struct {
@@ -346,6 +358,50 @@ func (h *Handlers) started(w http.ResponseWriter, r *http.Request) error {
 		return memberFault(err)
 	}
 	return nothing(w)
+}
+
+// mostCause is how many characters the cause of an end may have.
+const mostCause = 2048
+
+// report takes the state of a run from the member that has it, and says whether to stop it. A run goes on when a new round begins, so
+// its number may be of an older one.
+func (h *Handlers) report(w http.ResponseWriter, r *http.Request) error {
+	p, _, err := h.had(r)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		State      domain.State `json:"state"`
+		Cause      string       `json:"cause"`
+		ExitStatus *int64       `json:"exit_status"`
+	}
+	if err := httpx.Decode(r, &in, httpx.MaxBody); err != nil {
+		return err
+	}
+	ended := in.State.Ended()
+	switch in.State {
+	case domain.Preparing, domain.Starting, domain.Running, domain.Completed, domain.Failed, domain.Interrupted:
+	default:
+		return httpx.Invalid("state")
+	}
+	if ended != (in.Cause != "") || utf8.RuneCountInString(in.Cause) > mostCause || strings.ContainsFunc(in.Cause, unicode.IsControl) {
+		return httpx.Invalid("cause")
+	}
+	if e := in.ExitStatus; in.State == domain.Completed && (e == nil || *e != 0) ||
+		e != nil && (*e < 0 || *e > 255 || in.State != domain.Completed && in.State != domain.Failed) {
+		return httpx.Invalid("exit_status")
+	}
+	stop, err := h.Store.Report(r.Context(), store.Report{On: p, To: in.State, Cause: in.Cause, ExitStatus: in.ExitStatus})
+	if err != nil {
+		return memberFault(err)
+	}
+	if ended {
+		stop = ""
+	}
+	return httpx.JSON(w, http.StatusOK, struct {
+		// Stop is the cause for which the member is to end the run.
+		Stop string `json:"stop,omitempty"`
+	}{stop})
 }
 
 type runOnMember struct {

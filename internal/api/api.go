@@ -72,6 +72,7 @@ func (h *Handlers) Routes(rt *authz.Router) {
 		"GET /gleipnir/member/v1/runs/{id}/{number}/needs":                h.needs,
 		"GET /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}": h.folderPiece,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/started":             h.started,
+		"POST /gleipnir/member/v1/runs/{id}/{number}/state":               h.report,
 	} {
 		// All runs of a cluster come from one address, and each needs several calls.
 		rt.Handle(pattern, handler, authz.Rule{AllowAnonymous: true}, httpx.Rate("member", memberRate))
