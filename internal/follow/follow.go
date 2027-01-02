@@ -58,11 +58,15 @@ const mostWaiting = 100
 
 // The reasons to end a run before its command ends.
 var (
-	errStop = errors.New("the owner of the run stopped it")
 	errTime = errors.New("the run reached its time limit")
 	errDown = errors.New("the runner was shut down")
 	errGone = errors.New("another copy speaks for the member")
 )
+
+// stopped is the cause of a run that somebody asked to stop.
+type stopped string
+
+func (s stopped) Error() string { return string(s) }
 
 // Run works until ctx ends. Then it ends its runs, writes that down and returns.
 func (m *Member) Run(ctx context.Context) {
@@ -139,6 +143,9 @@ func (m *Member) look(ctx context.Context) error {
 	if m.id == "" {
 		return nil
 	}
+	if err := m.Store.StopOrphans(ctx); err != nil {
+		return err
+	}
 	open, err := m.Store.Inside(ctx, m.id, m.Copy)
 	if err != nil {
 		return err
@@ -147,8 +154,8 @@ func (m *Member) look(ctx context.Context) error {
 		if !m.has(p.Run) {
 			// It was placed by a write whose answer came too late, so nothing of it was started.
 			m.drive(ctx, domain.Run{ID: p.Run, Owner: p.Owner}, &trip{on: p.Placement, found: true}, m.close)
-		} else if t := m.driving(p.Run); p.Stop && t != nil {
-			t.cancel(errStop)
+		} else if t := m.driving(p.Run); p.Stop != "" && t != nil {
+			t.cancel(stopped(p.Stop))
 		}
 	}
 	if room := m.room(); room > 0 {

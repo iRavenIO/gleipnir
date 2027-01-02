@@ -139,6 +139,27 @@ func TestAskStop_OfAQueuedRun_EndsIt(t *testing.T) {
 	require.Empty(t, none)
 }
 
+// The check of the parent and the new row are one write, so no child slips in behind a stop.
+func TestCreate_AParentThatIsOverStartsNothing(t *testing.T) {
+	s, _, _ := open(t)
+	parent, other := queued(t, s, "usr_a", "k"), queued(t, s, "usr_b", "k")
+	child := func(owner, of, key string) (domain.Run, error) {
+		return s.Create(t.Context(), domain.Run{ID: ids.New("run"), Owner: owner, Parent: of, Kind: "command", GivenLevel: parent.GivenLevel}, key, "h")
+	}
+	one, err := child("usr_a", parent.ID, "1")
+	require.NoError(t, err)
+	require.Equal(t, parent.ID, one.Parent)
+	_, err = child("usr_a", other.ID, "2")
+	require.ErrorIs(t, err, store.ErrParentOver, "the parent of somebody else")
+	require.NoError(t, s.AskStop(t.Context(), parent, "Because."))
+	_, err = child("usr_a", parent.ID, "3")
+	require.ErrorIs(t, err, store.ErrParentOver)
+	again, err := child("usr_a", parent.ID, "1")
+	require.NoError(t, err)
+	require.Equal(t, one.ID, again.ID)
+	require.Equal(t, domain.ParentCause, *again.Cause)
+}
+
 // The runs of a copy that is gone are cut off, and no other copy gets them.
 func TestSpeak_OneCopyAtATime(t *testing.T) {
 	s, server, clk := open(t)
@@ -182,10 +203,10 @@ func TestRuns_OfTheirOwnerAndTenantOnly(t *testing.T) {
 		made = append(made, queued(t, s, "usr_a", k).ID)
 		clk.Add(time.Millisecond)
 	}
-	page, err := s.Runs(t.Context(), "usr_a", 0, "", 2)
+	page, err := s.Runs(t.Context(), "usr_a", "", 0, "", 2)
 	require.NoError(t, err)
 	require.Equal(t, []string{made[2], made[1]}, []string{page[0].ID, page[1].ID})
-	page, err = s.Runs(t.Context(), "usr_a", page[1].CreatedAt, page[1].ID, 2)
+	page, err = s.Runs(t.Context(), "usr_a", "", page[1].CreatedAt, page[1].ID, 2)
 	require.NoError(t, err)
 	require.Len(t, page, 1)
 	require.Equal(t, made[0], page[0].ID)
@@ -198,7 +219,7 @@ func TestRuns_OfTheirOwnerAndTenantOnly(t *testing.T) {
 		got, err := of.s.Run(t.Context(), of.owner, made[0])
 		require.NoError(t, err)
 		require.Nil(t, got)
-		list, err := of.s.Runs(t.Context(), of.owner, 0, "", 10)
+		list, err := of.s.Runs(t.Context(), of.owner, "", 0, "", 10)
 		require.NoError(t, err)
 		require.Empty(t, list)
 	}

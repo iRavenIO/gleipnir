@@ -48,6 +48,16 @@ Optional: `ODIN_HTTP_ADDR` (`:8080`), `ODIN_INTERNAL_ADDR` (`:8081`: `/healthz`,
 
 The routes are in [`openapi.yaml`](openapi.yaml). A user with the role `admin` or `owner` may call them, and so may a key with the scopes `gleipnir.run.create`, `.read` and `.control`; a key that acts for a user needs that role of the user too. Each reaches only their own runs. The runs of a key that acts for nobody belong to the key.
 
+## A run that starts runs
+
+A program in a run can create runs at the same address, with the credential of its run. Gleipnir does not put such a credential into a box yet ([#89](https://github.com/iRavenIO/gleipnir/issues/89)), so today only the API knows these rules.
+
+- The new run is a child: it shows `parent`, and it has the owner of its parent. `GET /gleipnir/v1/runs?parent={id}` lists the children of a run.
+- A child has never more than its parent. Its level is not lower, and its time limit is at most what the parent has left. Otherwise `403 wider_than_parent` names the field. Without a level it asks for that of its parent.
+- A child starts no run: `409 run_depth`.
+- When a run ends, for any cause, its children are stopped. A stop of a run stops its children first.
+- With its credential a run reaches itself and its children, and no other run of its owner. Its idempotency keys are its own.
+
 ## The level of a run
 
 | `level` | The box |

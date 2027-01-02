@@ -74,27 +74,25 @@ func (s *Store) PlaceInside(ctx context.Context, copy string, p domain.Placement
 // Mine is a run on a member for which a copy speaks.
 type Mine struct {
 	domain.Placement
-	// Stop says that somebody asked to stop it.
-	Stop bool
+	// Stop is the cause for its end when somebody asked to stop it, and empty otherwise.
+	Stop string
 }
 
 // Inside lists the open placements on a member that no other copy made, and nothing unless copy speaks for the member.
 func (s *Store) Inside(ctx context.Context, member, copy string) ([]Mine, error) {
-	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT p.round, p.position, p.run_id, p.member_id, r.owner, r.stop_asked_at IS NOT NULL" +
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT p.round, p.position, p.run_id, p.member_id, r.owner, CASE WHEN r.stop_asked_at IS NULL THEN '' ELSE COALESCE(r.stop_cause, ?) END" +
 		" FROM gleipnir_placements p JOIN gleipnir_runs r ON r.id = p.run_id" +
 		" WHERE p.tenant_id = ? AND p.member_id = ? AND p.state = ? AND p.cut_off_at IS NULL AND r.state NOT IN " + ended + " AND " + speaks,
-		Args: []any{s.Tenant, member, string(domain.Placed), s.Tenant, member, copy}})
+		Args: []any{domain.StoppedCause, s.Tenant, member, string(domain.Placed), s.Tenant, member, copy}})
 	if err != nil {
 		return nil, err
 	}
 	var out []Mine
 	for rows.Next() {
 		var m Mine
-		var stop int64
-		if err := rows.Scan(&m.Number.Round, &m.Number.Position, &m.Run, &m.Member, &m.Owner, &stop); err != nil {
+		if err := rows.Scan(&m.Number.Round, &m.Number.Position, &m.Run, &m.Member, &m.Owner, &m.Stop); err != nil {
 			return nil, err
 		}
-		m.Stop = stop == 1
 		out = append(out, m)
 	}
 	return out, nil

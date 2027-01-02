@@ -56,8 +56,8 @@ github.com/iRavenIO/aviary/go/link v0.0.0-20261227231157-080b8872fcd2 h1:l1Zw6MW
 github.com/iRavenIO/aviary/go/link v0.0.0-20261227231157-080b8872fcd2/go.mod h1:VPmquPMWL+iORttdULF0nfCP/pXcm1ogpZpWSrqpZ0s=
 github.com/iRavenIO/aviary/go/run v0.0.0-20261227231157-080b8872fcd2 h1:dK1l9uI9qDiLn2yTJXsQnr49NzZ34GZfpeRlpw4BQRY=
 github.com/iRavenIO/aviary/go/run v0.0.0-20261227231157-080b8872fcd2/go.mod h1:/h9lv2GfSBWQMOD/glOYyIqd8ZthhrMO47DoI5NLj6c=
-github.com/iRavenIO/odin v0.0.0-20261228000619-76b873263fb0 h1:z2L2ybM5Jsc+dTZxbuXBj41BjHS+bR+SXoIvADXQVxo=
-github.com/iRavenIO/odin v0.0.0-20261228000619-76b873263fb0/go.mod h1:ufkrroiSoPD7UU4tqy6s7rZpGcQDKM0WwFAUS5XyGwA=
+github.com/iRavenIO/odin v0.0.0-20270101153145-5ca2887f6a59 h1:4HflZ6Gh5Pd4gjsWXs2dfVyd+0X7yy/HcpPXNji5w5k=
+github.com/iRavenIO/odin v0.0.0-20270101153145-5ca2887f6a59/go.mod h1:ufkrroiSoPD7UU4tqy6s7rZpGcQDKM0WwFAUS5XyGwA=
 github.com/klauspost/compress v1.20.4 h1:dD0v/bvxtjCBqQu6sx1TNWkalEY5lNTIe+HY9w8TeNI=
 github.com/klauspost/compress v1.20.4/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/klauspost/cpuid/v2 v2.0.1/go.mod h1:FInQzS24/EEf25PyTYn52gqo7WaD8xa0213Md/qVLRg=
