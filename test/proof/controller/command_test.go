@@ -311,40 +311,56 @@ type made struct {
 func watch(t *testing.T) *made {
 	t.Helper()
 	m := &made{uids: map[string]map[string]bool{}, ids: map[string]map[string]bool{}}
-	c := exec.CommandContext(t.Context(), "kubectl", "-n", space, "get", "runs.aviary.iraven.io", "--watch", "--output-watch-events", "-o", "json")
-	out, err := c.StdoutPipe()
-	require.NoError(t, err)
-	require.NoError(t, c.Start())
+	follow := func() error {
+		c := exec.CommandContext(t.Context(), "kubectl", "-n", space, "get", "runs.aviary.iraven.io", "--watch", "--output-watch-events", "-o", "json")
+		out, err := c.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		if err := c.Start(); err != nil {
+			return err
+		}
+		defer func() { _ = c.Wait() }()
+		return m.read(out)
+	}
 	go func() {
-		for d := json.NewDecoder(out); ; {
-			var e struct {
-				Object struct {
-					Meta   kube.Meta `json:"metadata"`
-					Status struct {
-						ID string `json:"id"`
-					} `json:"status"`
-				} `json:"object"`
+		// The cluster ends every watch after 30 to 60 minutes. The next one begins with all objects that are there.
+		for t.Context().Err() == nil {
+			err := follow()
+			if t.Context().Err() == nil {
+				t.Logf("the watch ended and begins again: %v", err)
+				time.Sleep(200 * time.Millisecond)
 			}
-			if err := d.Decode(&e); err != nil {
-				if err != io.EOF && t.Context().Err() == nil {
-					t.Logf("the watch ended: %v", err)
-				}
-				return
-			}
-			m.mu.Lock()
-			for into, v := range map[*map[string]map[string]bool]string{&m.uids: e.Object.Meta.UID, &m.ids: e.Object.Status.ID} {
-				if v == "" {
-					continue
-				}
-				if (*into)[e.Object.Meta.Name] == nil {
-					(*into)[e.Object.Meta.Name] = map[string]bool{}
-				}
-				(*into)[e.Object.Meta.Name][v] = true
-			}
-			m.mu.Unlock()
 		}
 	}()
 	return m
+}
+
+func (m *made) read(from io.Reader) error {
+	for d := json.NewDecoder(from); ; {
+		var e struct {
+			Object struct {
+				Meta   kube.Meta `json:"metadata"`
+				Status struct {
+					ID string `json:"id"`
+				} `json:"status"`
+			} `json:"object"`
+		}
+		if err := d.Decode(&e); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		for into, v := range map[*map[string]map[string]bool]string{&m.uids: e.Object.Meta.UID, &m.ids: e.Object.Status.ID} {
+			if v == "" {
+				continue
+			}
+			if (*into)[e.Object.Meta.Name] == nil {
+				(*into)[e.Object.Meta.Name] = map[string]bool{}
+			}
+			(*into)[e.Object.Meta.Name][v] = true
+		}
+		m.mu.Unlock()
+	}
 }
 
 func (m *made) once(t *testing.T, runs []string) {
