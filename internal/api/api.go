@@ -44,6 +44,9 @@ type Handlers struct {
 	Files files.Store
 	// Members checks who is a member. It is nil in an installation without keys of administrators.
 	Members *members.Directory
+	// Credentials are those of runs that reach the installation, and Address is where their programs find it.
+	Credentials Credentials
+	Address     func() string
 	// Settings has DefaultLevel, RunLevels and Origins.
 	Settings interface {
 		Text(name string) string
@@ -78,6 +81,7 @@ func (h *Handlers) Routes(rt *authz.Router) {
 		"POST /gleipnir/member/v1/restored":                                   h.restored,
 		"POST /gleipnir/member/v1/events":                                     h.memberEvents,
 		"GET /gleipnir/member/v1/runs/{id}/{number}/needs":                    h.needs,
+		"POST /gleipnir/member/v1/runs/{id}/{number}/credential":              h.credential,
 		"GET /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}":     h.folderPiece,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/started":                 h.started,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/calls":                   h.calls,
@@ -139,6 +143,7 @@ type run struct {
 	Place     string        `json:"place"`
 	Inputs    domain.Inputs `json:"inputs"`
 	Outputs   []string      `json:"outputs"`
+	Scopes    []string      `json:"scopes,omitempty"`
 	State     domain.State  `json:"state"`
 	Cause     *string       `json:"cause"`
 	CreatedAt string        `json:"created_at"`
@@ -147,7 +152,7 @@ type run struct {
 
 func show(r domain.Run) run {
 	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, Parent: r.Parent, Origin: r.Origin, givenLevel: showLevel(&r.GivenLevel), Image: r.Image, Command: r.Command, Limits: r.Limits,
-		Place: r.Place, Inputs: r.Inputs, Outputs: r.Outputs, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
+		Place: r.Place, Inputs: r.Inputs, Outputs: r.Outputs, Scopes: r.Scopes, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
 	if r.EndedAt != nil {
 		at := moment(*r.EndedAt)
 		out.EndedAt = &at

@@ -79,6 +79,24 @@ A program that starts runs by itself, such as a scheduler, can give a create an 
 
 `PUT /gleipnir/v1/origins/<id>/close` makes sure that no create that is still on its way begins a run. It answers the run if there is one. `GET /gleipnir/v1/runs?origin=<id>` finds the run. The id of an origin is a prefix and a ULID, and its time may not be older than eight days.
 
+## A run that reaches the installation
+
+A program in a closed box can use the models, the files and the other products of the installation it runs for. It never holds the credential for that: the gateway of its run adds it on the way. The API can do its part; the controller does not send the credential to the gateway yet ([#89](https://github.com/iRavenIO/gleipnir/issues/89)), so leave the key unset until then.
+
+- The create names what the program may do: `"scopes": ["huginn.call", "muninn.user"]`. The run acts for the user who starts it, and gets no scope that this user does not have. Without `scopes` a run has no credential.
+- It needs a cluster and the token of a user. A key, or a run that starts a run, gets `403 scopes_refused`.
+- The time limit is at most 3,300 seconds, and that is the default of such a run. A credential holds for an hour, and is not renewed while the program runs.
+- Gleipnir keeps the credential sealed, renews it while the run waits, gives it only to the cluster that has the run, and only until the program runs. When the run has ended, it ends the credential within a minute.
+
+An administrator sets two settings:
+
+| Setting | What it is |
+|---|---|
+| `gleipnir.installation.key` | a key of the installation at Heimdall that belongs to a key client. It has the scope `heimdall.run.issue`, and `run:<scope>` for each scope that a run may have. While it is not set, a create with `scopes` is refused |
+| `gleipnir.installation.address` | the address at which a program in a cluster finds the installation. Empty: the base address |
+
+The key service needs the key `odin-gleipnir-credentials`, with which the service `api` may seal and open.
+
 ## The events of a run
 
 The start and the end of every run are events on the queue. [docs/events.md](docs/events.md) lists their fields.

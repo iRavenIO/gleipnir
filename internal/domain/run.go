@@ -84,6 +84,8 @@ type Request struct {
 	Outputs    []string `json:"outputs"`
 	// Origin is for a program that starts a run for a reason of its own. Such a create has no Idempotency-Key.
 	Origin *Origin `json:"origin,omitempty"`
+	// Scopes are what the program may do in the installation, for the user who starts the run.
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 // Check returns the first field that is not allowed, or an empty string.
@@ -101,6 +103,10 @@ func (r Request) Check() string {
 		return r.Limits.check()
 	case !outputsAllowed(r.Outputs):
 		return "outputs"
+	case !scopesAllowed(r.Scopes):
+		return "scopes"
+	case len(r.Scopes) > 0 && r.Limits.TimeSeconds > MostReachTime:
+		return "limits.time_seconds"
 	}
 	if r.Origin != nil {
 		if field := r.Origin.Check(); field != "" {
@@ -168,7 +174,9 @@ type Run struct {
 	// Parent is the run that started this one with its own credential, or empty.
 	Parent string
 	// Origin says for what a program started the run, or is nil.
-	Origin  *Origin
+	Origin *Origin
+	// Scopes are what the program may do in the installation.
+	Scopes  []string
 	Command []string
 	Limits  Limits
 	Place   string

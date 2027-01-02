@@ -317,7 +317,9 @@ func (h *Handlers) needs(w http.ResponseWriter, r *http.Request) error {
 		Outputs []string      `json:"outputs"`
 		// Workspace are the pieces of the folder, each to be fetched by its position.
 		Workspace []piece `json:"workspace"`
-	}{run.ID, run.Owner, run.Kind, run.Level, run.Image, run.Command, run.Limits, run.Inputs, run.Outputs, pieces})
+		// Installation is the address that the program reaches, for a run that may.
+		Installation string `json:"installation,omitempty"`
+	}{run.ID, run.Owner, run.Kind, run.Level, run.Image, run.Command, run.Limits, run.Inputs, run.Outputs, pieces, h.reached(run)})
 }
 
 // folderPiece sends one piece of the folder to the member that fetched the needs, also after it made the run, since the
