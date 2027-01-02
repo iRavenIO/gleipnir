@@ -57,17 +57,12 @@ func (w *Work) make(ctx context.Context, a Assignment) (Assignment, error) {
 	if !w.Clock.Now().Before(a.Spec.MakeBefore) {
 		return w.end(ctx, a, End{State: domain.Failed, Cause: "The cluster could not make the run in time."})
 	}
-	var p basePolicy
-	if err := w.Kube.GetKind(ctx, Policies, "", "aviary", &p); err != nil {
+	p, err := w.policy(ctx)
+	if err != nil {
 		return a, err
 	}
 	level, known := baseLevels[a.Spec.Level]
-	offered := slices.ContainsFunc(p.Spec.Levels, func(l struct {
-		Name string `json:"name"`
-	}) bool {
-		return l.Name == level
-	})
-	if !known || !offered {
+	if !known || !p.offers(level) {
 		return w.end(ctx, a, End{State: domain.Failed, Cause: "level_unavailable: this cluster does not offer the level " + a.Spec.Level + "."})
 	}
 	if !slices.ContainsFunc(p.Spec.Images, func(i struct {
@@ -193,4 +188,18 @@ func (w *Work) say(ctx context.Context, a Assignment, next AssignmentState) (Ass
 		return a, err
 	}
 	return out, nil
+}
+
+func (w *Work) policy(ctx context.Context) (p basePolicy, err error) {
+	return p, w.Kube.GetKind(ctx, Policies, "", "aviary", &p)
+}
+
+// offers tells whether the cluster has a level of the base.
+func (p basePolicy) offers(level string) bool {
+	for _, l := range p.Spec.Levels {
+		if l.Name == level {
+			return true
+		}
+	}
+	return false
 }

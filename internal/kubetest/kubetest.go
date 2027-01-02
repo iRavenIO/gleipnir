@@ -74,7 +74,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/apis/") {
+	if strings.HasPrefix(r.URL.Path, "/apis/") || strings.Contains(r.URL.Path, "/secrets") {
 		s.kinds(w, r)
 		return
 	}

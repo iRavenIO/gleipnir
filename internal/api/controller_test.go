@@ -1,8 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,11 +26,13 @@ import (
 // cluster is the controller of this repository at the API of this package, with a stand-in for the API server of its cluster.
 type cluster struct {
 	*clusters
-	entry  members.Entry
-	key    string
-	kube   *kubetest.Server
-	stores placement.Stores
-	now    *ctl.Controller
+	entry members.Entry
+	key   string
+	// trusted is the Secret after the last round that was right.
+	trusted fields
+	kube    *kubetest.Server
+	stores  placement.Stores
+	now     *ctl.Controller
 }
 
 type fields = map[string]any
@@ -41,17 +48,42 @@ func openCluster(t *testing.T) *cluster {
 	c.kube = kubetest.New(t, c.clock)
 	c.kube.Set("/apis/aviary.iraven.io/v1alpha1/clusterpolicies/aviary",
 		fields{"spec": fields{"levels": []any{fields{"name": "container"}}, "images": []any{fields{"name": "standard"}}}})
-	c.entry, c.key = c.join()
-	c.entry.Vote = true
+	c.kube.Set(secretPath, fields{"metadata": fields{"name": ctl.SecretName}})
+	c.kube.Set(memberPath, fields{"metadata": fields{"name": ctl.MemberName}, "spec": fields{"address": "a.example.com:8443"}})
 	c.start()
 	return c
+}
+
+const (
+	secretPath = "/api/v1/namespaces/test/secrets/" + ctl.SecretName
+	memberPath = "/apis/gleipnir.iraven.io/v1alpha1/namespaces/test/members/" + ctl.MemberName
+)
+
+// shows is a field of what the member shows.
+func (c *cluster) shows(field string) any {
+	state, _ := c.kube.Read(memberPath)["status"].(fields)
+	return state[field]
 }
 
 // start is a new process of the controller. The log and the objects are those of before.
 func (c *cluster) start() {
 	c.t.Helper()
-	c.now = &ctl.Controller{Member: c.entry.ID, Trust: c.handlers.Members.Trust, Room: 2,
-		API:    &ctl.Installation{Address: c.url, Key: c.key, HTTP: http.DefaultClient},
+	api := &ctl.Installation{Address: c.url, HTTP: http.DefaultClient}
+	k := c.kube.Pod().Client
+	pin := []string{strings.Repeat("d", 44), strings.Repeat("c", 44)}
+	// The word is good for one join. A later start must not need it.
+	me, err := ctl.Identify(c.t.Context(), k, "test", api, ctl.Joining{Version: "0.1.0", CoreKeys: pin, Word: func() (string, error) { return c.word(), nil }})
+	require.NoError(c.t, err)
+	if c.entry.ID == "" {
+		seed, err := base64.StdEncoding.DecodeString(c.kube.Read(secretPath)["data"].(fields)["private_key"].(string))
+		require.NoError(c.t, err)
+		public := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+		c.entry = members.Entry{ID: me.ID, State: members.Active, PublicKey: base64.StdEncoding.EncodeToString(public), CorePin: members.Pin(pin),
+			Address: "a.example.com:8443", Vote: true}
+	}
+	require.Equal(c.t, c.entry.ID, me.ID)
+	api.Key, c.key = me.Key, me.Key
+	c.now = &ctl.Controller{Member: me.ID, Trust: me.Trust, Room: 2, Home: "test", Remember: me.Remember, API: api,
 		Work:   &ctl.Work{Kube: c.kube.Pod().Client, Clock: c.clock, Name: "controller"},
 		Stores: func(context.Context, uint64) (placement.Stores, error) { return c.stores, nil },
 		Space:  func(string) string { return space }, Spaces: func() []string { return []string{space} }}
@@ -304,4 +336,104 @@ func TestController_ALogThatWentBack(t *testing.T) {
 	require.True(t, c.in(old, "running")(), "what runs goes on")
 	c.change(c.entry.ID, members.Change{NewRound: true})
 	c.until("the next is made", func() bool { return c.base(next) != nil })
+}
+
+// A round that is only named, and changes that do not count, leave the log as it is. The member shows an alarm.
+func TestController_ARoundThatIsNotSigned(t *testing.T) {
+	c := openCluster(t)
+	require.Equal(t, c.handlers.Members.Trust.Fingerprint(c.entry.PublicKey, c.entry.CorePin), c.shows("fingerprint"))
+	c.confirm()
+	c.until("it leads", func() bool { return c.shows("leads") == true })
+	require.Equal(t, []any{"gleipnir.iraven.io/level=normal"}, c.shows("tags"))
+	require.Equal(t, "", c.shows("alarm"))
+	require.NotNil(t, c.shows("lastContact"))
+
+	_, stranger, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	other, _ := c.join()
+	c.trusted = c.kube.Read(secretPath)
+	sign := func(change members.Change, version, round int64, key ed25519.PrivateKey) members.Signed {
+		change.Installation, change.Version, change.Round = "tnt_a", version, round
+		s, err := members.Sign(change, key)
+		require.NoError(t, err)
+		return s
+	}
+	gone := c.entry
+	gone.State, gone.Vote = members.Gone, false
+	for name, lie := range map[string]struct {
+		round   int64
+		changes []members.Signed
+		alarm   string
+	}{
+		"no change":       {9, nil, ctl.AlarmNotSigned},
+		"an unknown key":  {2, []members.Signed{sign(members.Change{NewRound: true}, 2, 2, stranger)}, ctl.AlarmRefused},
+		"the same round":  {1, []members.Signed{sign(members.Change{NewRound: true}, 2, 1, c.clusters.key)}, ctl.AlarmRefused},
+		"another member":  {2, []members.Signed{sign(members.Change{Members: []members.Entry{gone, other}}, 2, 2, c.clusters.key)}, ctl.AlarmNotVoter},
+		"fewer than once": {1, nil, ctl.AlarmWentBack},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.now.Close()
+			c.start()
+			c.until("it leads", func() bool { return c.shows("leads") == true })
+			c.now.API.HTTP = &http.Client{Transport: lying{lie.round, lie.changes, name == "fewer than once"}}
+			c.clock.Add(30 * time.Second)
+			c.until("the alarm", func() bool { return c.shows("alarm") == lie.alarm })
+			require.EqualValues(t, 1, c.shows("round"))
+			require.Equal(t, true, c.shows("leads"))
+			// The next answer that is right ends the alarm. A checkpoint that the lie left would hold it up.
+			c.now.Close()
+			if name == "another member" {
+				c.kube.Set(secretPath, c.trusted)
+			}
+			c.start()
+			require.NotNil(t, c.now.Trust.Checkpoint, "a later start takes no older list")
+			c.until("no alarm", func() bool { return c.shows("alarm") == "" && c.shows("leads") == true })
+			c.trusted = c.kube.Read(secretPath)
+		})
+	}
+	id := c.ask(c.person(), 1, long)[0]
+	c.until("it is made", func() bool { return c.base(id) != nil })
+}
+
+// lying answers the call for the changes with something else.
+type lying struct {
+	round   int64
+	changes []members.Signed
+	fewer   bool
+}
+
+func (l lying) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(r.URL.Path, "/call") {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	version := 1 + len(l.changes)
+	if l.fewer {
+		version = 0
+	}
+	b, err := json.Marshal(fields{"version": version, "round": l.round, "state": "active", "changes": append([]members.Signed{}, l.changes...)})
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b)), Header: http.Header{}, Request: r}, err
+}
+
+// A cluster that is to be emptied gets nothing new. What runs goes on.
+func TestController_Drain(t *testing.T) {
+	c := openCluster(t)
+	me := c.person()
+	c.confirm()
+	first := c.ask(me, 1, long)[0]
+	c.until("it is made", func() bool { return c.base(first) != nil })
+	m := c.kube.Read(memberPath)
+	m["spec"].(fields)["drain"] = true
+	c.kube.Set(memberPath, m)
+	c.turn()
+	second := c.ask(me, 1, long)[0]
+	for range 20 {
+		c.turn()
+	}
+	require.Nil(t, c.base(second))
+	c.says(first, fields{"state": "completed", "end": fields{"reason": "exited", "exitStatus": 0}})
+	c.until("the first ends", c.in(first, "completed"))
+	m = c.kube.Read(memberPath)
+	m["spec"].(fields)["drain"] = false
+	c.kube.Set(memberPath, m)
+	c.until("the second is made", func() bool { return c.base(second) != nil })
 }

@@ -1,0 +1,47 @@
+# The one object that shows a cluster as a member of its installation. Administrators of the cluster write the specification, the controller the state.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: members.gleipnir.iraven.io
+spec:
+  group: gleipnir.iraven.io
+  scope: Namespaced
+  names: {kind: Member, listKind: MemberList, plural: members, singular: member, categories: [gleipnir]}
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources: {status: {}}
+      additionalPrinterColumns:
+        - {name: Id, type: string, jsonPath: .status.id}
+        - {name: Fingerprint, type: string, jsonPath: .status.fingerprint}
+        - {name: Round, type: integer, jsonPath: .status.round}
+        - {name: Leads, type: boolean, jsonPath: .status.leads}
+        - {name: Went back, type: boolean, jsonPath: .status.went_back}
+        - {name: Contact, type: date, jsonPath: .status.lastContact}
+        - {name: Alarm, type: string, jsonPath: .status.alarm}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - {rule: self.metadata.name == 'gleipnir', message: "a cluster has one member, with the name gleipnir"}
+          properties:
+            spec:
+              type: object
+              properties:
+                address: {type: string, maxLength: 300}
+                tags: {type: array, maxItems: 64, items: {type: string, maxLength: 260}}
+                drain: {type: boolean}
+            status:
+              type: object
+              properties:
+                id: {type: string, maxLength: 64}
+                fingerprint: {type: string, maxLength: 256}
+                version: {type: string, maxLength: 64}
+                tags: {type: array, maxItems: 64, items: {type: string, maxLength: 260}}
+                lastContact: {type: string, format: date-time}
+                round: {type: integer, format: int64, minimum: 0}
+                leads: {type: boolean}
+                went_back: {type: boolean}
+                alarm: {type: string, maxLength: 1024}

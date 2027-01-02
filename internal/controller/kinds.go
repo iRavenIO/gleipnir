@@ -21,6 +21,7 @@ const (
 // The kinds of objects that the controller works with.
 var (
 	Assignments = kube.Kind{Group: group, Version: version, Plural: "assignments"}
+	Members     = kube.Kind{Group: group, Version: version, Plural: "members"}
 	// Runs and Policies are those of the base.
 	Runs     = kube.Kind{Group: baseGroup, Version: "v1alpha1", Plural: "runs"}
 	Policies = kube.Kind{Group: baseGroup, Version: "v1alpha1", Plural: "clusterpolicies"}

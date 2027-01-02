@@ -13,6 +13,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/kube"
 	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/placement"
+	"github.com/iRavenIO/gleipnir/internal/raftstore"
 	"github.com/iRavenIO/odin/pkg/logx"
 )
 
@@ -23,6 +24,8 @@ const (
 	callEvery = 20 * time.Second
 	// makeWithin is how long after the fetch of its needs a run may be made.
 	makeWithin = 10 * time.Minute
+	// againAfter is the time until a call for the changes is made again when it failed.
+	againAfter = 5 * time.Second
 	// keepAssignment is how long an assignment is kept after its end.
 	keepAssignment = time.Hour
 	mostCause      = 2048
@@ -47,6 +50,10 @@ type Controller struct {
 	Spaces func() []string
 	// Room is how many runs may live here at once.
 	Room int
+	// Home is the namespace of the object that shows this member. Without it nothing is shown.
+	Home string
+	// Remember keeps what the newest list says, so that no later start takes an older one.
+	Remember func(ctx context.Context, l members.List) error
 
 	directory *members.Directory
 	called    time.Time
@@ -57,6 +64,12 @@ type Controller struct {
 	// wentBack says that the log lost entries. Nothing is placed before a new round.
 	wentBack bool
 	told     map[string]telling
+	// alarm is why the last answer about the members was not taken, and drain says that no new run is wanted here.
+	alarm      string
+	drain      bool
+	remembered int64
+	contact    time.Time
+	shown      MemberState
 	// others is how many runs of older rounds still live here.
 	others int
 }
@@ -109,12 +122,12 @@ func (c *Controller) Close() {
 
 // Turn does once all that is to be done. What fails is done again in the next turn, and keeps nothing else from being done.
 func (c *Controller) Turn(ctx context.Context) error {
-	var failed error
+	failed := c.look(ctx)
 	if err := c.listen(ctx); err != nil {
 		if errors.Is(err, ErrOver) {
 			return err
 		}
-		failed = err
+		failed = errors.Join(failed, err)
 	}
 	if c.log != nil && c.log.IsLeader() {
 		err := c.lead(ctx)
@@ -127,7 +140,7 @@ func (c *Controller) Turn(ctx context.Context) error {
 	if errors.Is(err, placement.ErrDoubt) {
 		return ErrOver
 	}
-	return errors.Join(failed, err)
+	return errors.Join(failed, err, c.show(ctx))
 }
 
 // listen fetches the signed changes and keeps the log in the round that they name.
@@ -140,9 +153,19 @@ func (c *Controller) listen(ctx context.Context) error {
 		}
 	}
 	now := c.Work.Clock.Now()
-	if c.log != nil && now.Sub(c.called) < callEvery {
+	if now.Sub(c.called) < callEvery {
 		return nil
 	}
+	c.called = now
+	if err := c.follow(ctx, now); err != nil {
+		c.called = now.Add(againAfter - callEvery)
+		return err
+	}
+	return nil
+}
+
+// follow takes the newest list, and begins a log when it names a new round.
+func (c *Controller) follow(ctx context.Context, now time.Time) error {
 	if c.directory == nil {
 		c.directory = &members.Directory{Trust: c.Trust, From: c.API}
 	}
@@ -151,15 +174,27 @@ func (c *Controller) listen(ctx context.Context) error {
 	}
 	// A change counts only when its signature, its version and its round fit what is known here. The round of the answer is not even read.
 	list, err := c.directory.List(ctx)
-	if err != nil {
+	if c.alarm = c.alarmOf(err); err != nil {
 		return err
 	}
-	c.called = now
-	if me, ok := list.Confirmed(c.Member); !ok || !me.Vote {
-		return nil
+	c.contact = now
+	if c.API.named > list.Round {
+		c.alarm = AlarmNotSigned
+	}
+	if c.Remember != nil && list.Version > c.remembered {
+		if err := c.Remember(ctx, list); err != nil {
+			return err
+		}
+		c.remembered = list.Version
 	}
 	round := uint64(list.Round)
 	if c.log != nil && c.log.Round() >= round {
+		return nil
+	}
+	if me, ok := list.Confirmed(c.Member); !ok || !me.Vote {
+		if c.log != nil {
+			c.alarm = AlarmNotVoter
+		}
 		return nil
 	}
 	c.Close()
@@ -168,6 +203,9 @@ func (c *Controller) listen(ctx context.Context) error {
 		return err
 	}
 	l, err := placement.Open(stores, c.Member, round)
+	if errors.Is(err, raftstore.ErrRound) {
+		c.alarm = AlarmOlderRound
+	}
 	if err != nil {
 		return err
 	}
@@ -222,6 +260,9 @@ func (c *Controller) lead(ctx context.Context) error {
 
 // room is how many more runs may be taken in.
 func (c *Controller) room() int {
+	if c.drain {
+		return 0
+	}
 	n := c.Room - c.others
 	for _, i := range c.log.Items() {
 		if i.State == "" || i.State == placement.Placed {

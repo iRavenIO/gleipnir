@@ -26,6 +26,11 @@ type Installation struct {
 	// says is what the next call for the changes tells of the member.
 	round, term int64
 	free        int
+	tags        []string
+	// named is the round that the last answer named. Only an alarm is made of it.
+	named int64
+	// failed says that the last call for the changes had no answer.
+	failed bool
 }
 
 // Fault is an error that the installation answered.
@@ -86,9 +91,12 @@ func (i *Installation) call(ctx context.Context, method, path string, in, out an
 func (i *Installation) Changes(ctx context.Context, after int64) ([]members.Signed, int64, error) {
 	var out struct {
 		Version int64            `json:"version"`
+		Round   int64            `json:"round"`
 		Changes []members.Signed `json:"changes"`
 	}
-	err := i.call(ctx, "POST", "call", map[string]any{"protocol": members.Protocol, "members": after, "round": i.round, "term": i.term, "free": i.free}, &out)
+	err := i.call(ctx, "POST", "call", map[string]any{"protocol": members.Protocol, "members": after, "round": i.round, "term": i.term, "free": i.free,
+		"tags": append([]string{}, i.tags...)}, &out)
+	i.named, i.failed = out.Round, err != nil
 	return out.Changes, out.Version, err
 }
 

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// A path below /apis is that of an object of another kind than the ConfigMap. The rules of a kind itself are not held here.
+// A path below /apis, or one of a Secret, is that of an object of another kind than the ConfigMap. The rules of a kind itself are not held here.
 
 // Set puts an object where path says, as somebody else in the cluster does. A nil object is gone.
 func (s *Server) Set(path string, o map[string]any) {
@@ -101,7 +101,7 @@ func (s *Server) kinds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		next := copied(was)
-		for _, field := range []string{"spec", "status"} {
+		for _, field := range []string{"spec", "status", "data"} {
 			if change, ok := in[field].(object); ok && (field == "status") == state {
 				part, _ := next[field].(object)
 				if part == nil {

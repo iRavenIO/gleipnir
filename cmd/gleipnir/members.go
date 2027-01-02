@@ -14,7 +14,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -435,12 +434,9 @@ func (a *administrator) word(ctx context.Context) error {
 }
 
 func (a *administrator) call(ctx context.Context, method, path string, in, out any) error {
-	base, err := url.Parse(a.env("GLEIPNIR_URL"))
-	if err != nil || base.Host == "" {
-		return errors.New("GLEIPNIR_URL is not an address")
-	}
-	if ip := net.ParseIP(base.Hostname()); base.Scheme != "https" && (base.Scheme != "http" || base.Hostname() != "localhost" && !ip.IsLoopback()) {
-		return errors.New("GLEIPNIR_URL must begin with https://")
+	base, err := installationAt(a.env("GLEIPNIR_URL"))
+	if err != nil {
+		return err
 	}
 	token, err := os.ReadFile(a.env("GLEIPNIR_TOKEN_FILE"))
 	if err != nil {
@@ -456,7 +452,7 @@ func (a *administrator) call(ctx context.Context, method, path string, in, out a
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	r, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(base.String(), "/")+path, body)
+	r, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
 		return err
 	}

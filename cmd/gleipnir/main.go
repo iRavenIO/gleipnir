@@ -28,13 +28,18 @@ func main() {
 	case command == "version":
 		fmt.Println(version.Release)
 		return
-	case command == app.Migrate || slices.Contains(app.Services, command):
+	case command == "controller" || command == app.Migrate || slices.Contains(app.Services, command):
 	default:
-		fmt.Fprintln(os.Stderr, "usage: gleipnir api|follow|migrate|members|version")
+		fmt.Fprintln(os.Stderr, "usage: gleipnir api|follow|controller|migrate|members|version")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	err := app.Run(ctx, command)
+	var err error
+	if command == "controller" {
+		err = controllerCommand(ctx)
+	} else {
+		err = app.Run(ctx, command)
+	}
 	stop()
 	switch {
 	case err == nil:
