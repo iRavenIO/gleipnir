@@ -69,6 +69,8 @@ type installation struct {
 	web    *http.Client
 	store  *store.Store
 	issuer *testkit.Issuer
+	// caller is the credential that the calls have, or empty for that of the person.
+	caller string
 	person string
 	key    ed25519.PrivateKey
 	list   members.List
@@ -152,7 +154,11 @@ func (i *installation) raw(method, path string, b []byte) (int, []byte) {
 	i.t.Helper()
 	r, err := http.NewRequestWithContext(i.t.Context(), method, i.url+"/gleipnir/v1/"+path, bytes.NewReader(b))
 	require.NoError(i.t, err)
-	r.Header.Set("Authorization", "Bearer "+i.issuer.Token(i.t, map[string]any{"role": "admin", "sub": i.person}))
+	caller := i.caller
+	if caller == "" {
+		caller = i.issuer.Token(i.t, map[string]any{"role": "admin", "sub": i.person})
+	}
+	r.Header.Set("Authorization", "Bearer "+caller)
 	r.Header.Set("Idempotency-Key", ids.New("key"))
 	r.Header.Set("Content-Type", "application/json")
 	res, err := i.web.Do(r)
@@ -455,6 +461,8 @@ func TestCommand(t *testing.T) {
 			require.NotContains(t, kubectl(t, "", "get", kind, "-A", "-o", "json"), markOfTokens, kind)
 		}
 	})
+
+	t.Run("children end with their parent", i.children)
 
 	t.Run("owners", i.owners)
 
