@@ -222,7 +222,16 @@ After `gleipnir members administrators` the command prints a `checkpoint`; `glei
 - Only a member with a vote leads. A round that is not the newest, or a term lower than the highest one seen, is refused. A term may be at most 10 above the last one, and one more for every 5 seconds since the last leader called.
 - When a number comes for a second run, the log has lost entries. Then nothing is placed until an administrator runs `gleipnir members round`.
 - `GET /gleipnir/v1/members/{id}/runs` lists what a member had, and when it fetched it. When a member has stopped calling for 90 seconds, its open runs show as `cut_off`. They show as `lost` after the moment at which the run cannot live any more: the last call, plus the run's own time limit, plus 81.5 minutes for a late begin, the steps before the command, and wrong clocks.
+- A run is `lost` when the leader has not heard from its member for the patience and ten minutes more. That is an end: nothing starts the run again or gives it to another cluster. The run shows a `surely_ended_at`, counted from the last contact in the same way. When its cluster comes back, it is told to stop the run. What it then tells, and the result it brings, is shown beside the `lost`.
 - `alarm` in `GET /gleipnir/v1/members` shows the last thing a member did that no honest controller does. The program also writes it to its own log.
+
+**What `lost` does not prove.** The run may still live before `surely_ended_at`:
+
+- if the controllers of its cluster were dead for the whole patience;
+- if the controller could not end a run that had begun, because the relay, the core or the API server of its cluster was down;
+- if a clock is wrong by more than ten minutes.
+
+After that moment the gateway of the base has ended the run at the run's own time limit. The hour for the steps before the command, which is part of the sum, is assumed and not measured. Before that moment, whoever starts the same work again may do it twice.
 
 **What these rules do not stop.** Whoever steals the key of a member with a vote can:
 
@@ -246,11 +255,14 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 | `GLEIPNIR_CORE_IDENTITY_FILE` | the file that `aviary-core identity` wrote about the core of this cluster; the controller talks to no other core |
 | `GLEIPNIR_FILES_DIR` | an empty folder for folders and results on their way, best an `emptyDir`; up to 2 GiB for each run that waits for its folder, and 4 GiB for each of four results |
 | `GLEIPNIR_ROOM` | how many runs may live here at once, 10 if it is not set; never more than `maxRuns` of the base |
+| `GLEIPNIR_PATIENCE` | how long a cluster goes on without a leader before it ends its runs itself, such as `2h`, which it is if nothing is set; from `10m` to `24h`, and the same in every cluster |
 | `GLEIPNIR_ACCOUNT` | the account of its pod, `gleipnir-controller` if it is not set |
 
 `kubectl get members.gleipnir.iraven.io` shows the id, the fingerprint to compare, the round, whether the log went back, and an alarm.
 
 - An alarm says that the installation named a round or a change that does not count. The log stays as it was. The alarm ends with the next answer that is right.
+- The only member with a vote is its own leader and keeps no patience. While the installation is away, its runs go on, also after a new start of the controller, and results wait in the cluster.
+- A run is made only when the leader counted on it less than 90 seconds before.
 - With `drain: true` in the `Member` nothing new comes here. What runs goes on.
 - The Secret holds the key of the cluster. If the controller dies between the join and the writing of the Secret, the word is used up: make a new one.
 - The base refuses a run when `maxRuns` of them live, and the refused run has then failed. So let nobody else make runs in this cluster.

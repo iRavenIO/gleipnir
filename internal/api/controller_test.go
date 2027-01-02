@@ -87,7 +87,7 @@ func (c *cluster) start() {
 	require.Equal(c.t, c.entry.ID, me.ID)
 	api.Key, c.key = me.Key, me.Key
 	all := &owners.Owners{Kube: c.kube.Pod().Client, Self: "controller", Clock: c.clock}
-	c.now = &ctl.Controller{Member: me.ID, Trust: me.Trust, Room: 5, Home: "test", Remember: me.Remember, API: api,
+	c.now = &ctl.Controller{Member: me.ID, Trust: me.Trust, Room: 5, Home: "test", Remember: me.Remember, Standing: me.Standing, API: api,
 		Work:   &ctl.Work{Kube: all.Kube, Owners: all, Clock: c.clock},
 		Stores: func(context.Context, uint64) (placement.Stores, error) { return c.stores, nil }}
 	if c.core != nil {

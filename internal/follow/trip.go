@@ -180,7 +180,7 @@ func (m *Member) close(ctx context.Context, t *trip) {
 		if err != nil {
 			return err
 		}
-		if now == nil || now.State.Ended() || now.State == domain.Queued {
+		if now == nil || domain.Over(now.State) || now.State == domain.Queued {
 			return store.ErrMoved
 		}
 		l, err := m.Store.Log(ctx, t.run.ID)

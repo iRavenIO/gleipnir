@@ -41,6 +41,9 @@ spec:
                 version: {type: string, maxLength: 64}
                 tags: {type: array, maxItems: 64, items: {type: string, maxLength: 260}}
                 lastContact: {type: string, format: date-time}
+                leaderAnswered: {type: string, format: date-time}
+                patience: {type: integer, format: int64, minimum: 0}
+                patienceHeard: {type: integer, format: int64, minimum: 0}
                 round: {type: integer, format: int64, minimum: 0}
                 leads: {type: boolean}
                 went_back: {type: boolean}

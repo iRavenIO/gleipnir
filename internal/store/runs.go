@@ -9,9 +9,14 @@ import (
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
-const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, ''), COALESCE(parent, ''), COALESCE(origin, ''), scopes FROM gleipnir_runs"
+const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, ''), COALESCE(parent, ''), COALESCE(origin, ''), scopes, COALESCE(late, '')," +
+	" CASE state WHEN 'lost' THEN (SELECT COALESCE(p.contact_at, p.ended_at) FROM gleipnir_placements p WHERE p.run_id = gleipnir_runs.id AND p.state = 'lost') END FROM gleipnir_runs"
 
-const ended = "('completed', 'failed', 'interrupted')"
+// ended are the states behind which nothing comes. told are those that the member of the run gave: after lost its own word still counts.
+const (
+	ended = "('completed', 'failed', 'interrupted', 'lost')"
+	told  = "('completed', 'failed', 'interrupted')"
+)
 
 func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...any) ([]domain.Run, error) {
 	rows, err := s.DB.Query(ctx, level, rq.Stmt{SQL: runColumns + sql, Args: args})
@@ -21,9 +26,9 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 	out := []domain.Run{}
 	for rows.Next() {
 		var r domain.Run
-		var command, limits, inputs, outputs, state, bound, origin, scopes string
+		var command, limits, inputs, outputs, state, bound, origin, scopes, late string
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Kind, &r.Level, &r.Image, &command, &limits, &r.Place, &inputs, &outputs, &state, &r.Cause,
-			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &bound, &r.Asked, &r.LoweredBy, &r.Parent, &origin, &scopes); err != nil {
+			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &bound, &r.Asked, &r.LoweredBy, &r.Parent, &origin, &scopes, &late, &r.ContactAt); err != nil {
 			return nil, err
 		}
 		r.State = domain.State(state)
@@ -34,6 +39,11 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 		}
 		if origin != "" {
 			if err := json.Unmarshal([]byte(origin), &r.Origin); err != nil {
+				return nil, err
+			}
+		}
+		if late != "" {
+			if err := json.Unmarshal([]byte(late), &r.Late); err != nil {
 				return nil, err
 			}
 		}
@@ -198,7 +208,7 @@ func (s *Store) Move(ctx context.Context, m Move) error {
 	}
 	now := s.now()
 	var endedAt *int64
-	if m.To.Ended() {
+	if domain.Over(m.To) {
 		endedAt = &now
 	}
 	m.On.Run = m.Run
@@ -216,7 +226,7 @@ func (s *Store) Move(ctx context.Context, m Move) error {
 		sql, args = sql+" AND "+speaks, append(args, s.Tenant, m.On.Member, m.Copy)
 	}
 	stmts := []rq.Stmt{{SQL: sql, Args: args}}
-	if m.To.Ended() && m.From != domain.Queued {
+	if domain.Over(m.To) && m.From != domain.Queued {
 		stmts = append(stmts, rq.Stmt{SQL: "UPDATE gleipnir_placements SET state = ?, ended_at = ? WHERE tenant_id = ? AND round = ? AND position = ?" +
 			" AND run_id = ? AND member_id = ? AND state = ? AND EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state = ?)",
 			Args: append(append([]any{string(domain.PlacementEnded), now}, s.number(m.On)...), string(domain.Placed), s.Tenant, m.Run, string(m.To))})
@@ -258,7 +268,7 @@ func (s *Store) is(ctx context.Context, run string, state domain.State, also ...
 // AskStop ends a run that waits in the queue, and asks the member that has another one to stop it. The runs that it started are
 // stopped first. A repeat changes nothing.
 func (s *Store) AskStop(ctx context.Context, run domain.Run, cause string) error {
-	if run.State.Ended() {
+	if domain.Over(run.State) {
 		return nil
 	}
 	if run.Parent == "" {

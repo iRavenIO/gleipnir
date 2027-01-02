@@ -28,3 +28,13 @@ func TestPlacement_Shown(t *testing.T) {
 	p.State = PlacementEnded
 	require.Equal(t, PlacementEnded, p.Shown(surely+1, 1000))
 }
+
+// Nothing leads out of lost, and every state on a cluster leads to it.
+func TestLost_IsAnEnd(t *testing.T) {
+	all := []State{Queued, Preparing, Waiting, Starting, Running, Ending, Completed, Failed, Interrupted, Lost}
+	for _, s := range all {
+		require.False(t, Allowed(Lost, s), s)
+		require.Equal(t, s != Queued && !Over(s), Allowed(s, Lost), s)
+	}
+	require.True(t, Over(Lost))
+}

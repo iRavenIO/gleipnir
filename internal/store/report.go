@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
@@ -47,6 +48,21 @@ func (r Report) step(from domain.State) domain.State {
 	return domain.Starting
 }
 
+// late keeps the end of a run that the clusters had given up. The run stays lost, and the first such end stands. A run that still goes on is to
+// stop.
+func (s *Store) late(ctx context.Context, r Report) (stop string, err error) {
+	if !r.To.Ended() {
+		return domain.LostCause, nil
+	}
+	b, err := json.Marshal(domain.LateEnd{State: r.To, Cause: r.Cause, ExitStatus: r.ExitStatus, At: s.now()})
+	if err != nil {
+		return "", err
+	}
+	_, err = s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE gleipnir_runs SET late = ? WHERE tenant_id = ? AND id = ? AND state = ? AND late IS NULL AND " + under,
+		Args: append([]any{string(b), s.Tenant, r.On.Run, string(domain.Lost)}, s.number(r.On)...)})
+	return "", err
+}
+
 // Report brings a run to the state that its member reports, through all states between. What is behind the state of the run changes
 // nothing, and the first end stands. It gives the cause for which the member is to stop the run, or empty.
 func (s *Store) Report(ctx context.Context, r Report) (stop string, err error) {
@@ -62,7 +78,10 @@ func (s *Store) Report(ctx context.Context, r Report) (stop string, err error) {
 			return "", err
 		}
 		from := domain.State(state)
-		if from.Ended() {
+		if from == domain.Lost && r.To != domain.Lost {
+			return s.late(ctx, r)
+		}
+		if domain.Over(from) {
 			return "", nil
 		}
 		if rank(from) >= rank(r.To) {
@@ -79,7 +98,7 @@ func (s *Store) Report(ctx context.Context, r Report) (stop string, err error) {
 		if from == domain.Running {
 			m.Position = max(m.Position, r.Output+1)
 		}
-		if m.To.Ended() {
+		if domain.Over(m.To) {
 			m.Cause, m.ExitStatus = r.Cause, r.ExitStatus
 		}
 		if err := s.Move(ctx, m); err != nil && !errors.Is(err, ErrMoved) {

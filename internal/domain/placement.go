@@ -11,6 +11,9 @@ import (
 // RestoredCause is the cause of a run that the installation knows from a backup only.
 const RestoredCause = "Restored from a backup; not known whether it ran."
 
+// LostCause is the cause of a run that the clusters gave up.
+const LostCause = "The cluster of the run was silent for too long. It is not known whether the run still goes on."
+
 // PlaceNumber is the number of a placement: the round and the position of its entry in the log of the clusters.
 type PlaceNumber struct{ Round, Position int64 }
 
@@ -52,6 +55,8 @@ type Placement struct {
 	NeedsAt, StartedAt, EndedAt *int64
 	// CutOffAt is the last call of the process that had the run, when another one speaks for the member since.
 	CutOffAt *int64
+	// ContactAt is, for one that is lost, the last moment at which the member can have heard from its leader.
+	ContactAt *int64
 
 	Owner    string
 	RunState State
@@ -72,6 +77,22 @@ const (
 // base ends a run at its own time limit.
 func (p Placement) SurelyEnded(lastCall int64) int64 {
 	return lastCall + (SilentAfter + lateCreate + beforeWork + WrongClock + time.Duration(p.Limits.TimeSeconds)*time.Second).Milliseconds()
+}
+
+// LastContact is the moment from which SurelyEnded counts, for a member that called last at lastCall, or never. For a run that the clusters
+// gave up it is the last word of the leader, without which the member makes no run.
+func (p Placement) LastContact(lastCall *int64) int64 {
+	if p.State == PlacementLost && p.ContactAt != nil {
+		return *p.ContactAt
+	}
+	last := p.PlacedAt
+	if lastCall != nil {
+		last = max(last, *lastCall)
+	}
+	if p.CutOffAt != nil {
+		last = *p.CutOffAt
+	}
+	return last
 }
 
 // Shown gives the state to show at the moment now, for a member that called last at lastCall.

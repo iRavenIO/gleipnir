@@ -275,7 +275,7 @@ func (s *Store) Open(ctx context.Context, l Leader) ([]Taken, []domain.Placement
 
 func (s *Store) placements(ctx context.Context, sql string, args ...any) ([]domain.Placement, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT p.round, p.position, p.run_id, p.member_id, p.state, p.placed_at, p.needs_at, p.started_at," +
-		" p.ended_at, p.cut_off_at, COALESCE(r.owner, ''), COALESCE(r.state, ''), COALESCE(r.limits, '{}')" +
+		" p.ended_at, p.cut_off_at, p.contact_at, COALESCE(r.owner, ''), COALESCE(r.state, ''), COALESCE(r.limits, '{}')" +
 		" FROM gleipnir_placements p LEFT JOIN gleipnir_runs r ON r.id = p.run_id" + sql, Args: args})
 	if err != nil {
 		return nil, err
@@ -284,7 +284,7 @@ func (s *Store) placements(ctx context.Context, sql string, args ...any) ([]doma
 	for rows.Next() {
 		var p domain.Placement
 		var state, run, limits string
-		if err := rows.Scan(&p.Number.Round, &p.Number.Position, &p.Run, &p.Member, &state, &p.PlacedAt, &p.NeedsAt, &p.StartedAt, &p.EndedAt, &p.CutOffAt,
+		if err := rows.Scan(&p.Number.Round, &p.Number.Position, &p.Run, &p.Member, &state, &p.PlacedAt, &p.NeedsAt, &p.StartedAt, &p.EndedAt, &p.CutOffAt, &p.ContactAt,
 			&p.Owner, &run, &limits); err != nil {
 			return nil, err
 		}
@@ -371,25 +371,23 @@ func (s *Store) WentBack(ctx context.Context, l Leader) error {
 	return s.wentBack(ctx, l)
 }
 
-// Closed keeps that a placement ended or was lost. The first of the two stays.
-func (s *Store) Closed(ctx context.Context, l Leader, p domain.Placement) error {
+// Closed keeps that a placement ended or was lost, and gives which of the two stands: the first.
+func (s *Store) Closed(ctx context.Context, l Leader, p domain.Placement) (stands domain.PlacementState, err error) {
 	const of = " WHERE tenant_id = ? AND round = ? AND position = ? AND run_id = ? AND member_id = ?"
 	number := []any{s.Tenant, p.Number.Round, p.Number.Position, p.Run, p.Member}
-	if _, err := s.DB.Exec(ctx, append(s.fence(l), rq.Stmt{SQL: "UPDATE gleipnir_placements SET state = ?, ended_at = ?" + of + " AND state = ? AND " + leads + ")",
-		Args: append(append(append([]any{string(p.State), s.now()}, number...), string(domain.Placed)), s.as(l)...)})...); err != nil {
-		return err
+	if _, err := s.DB.Exec(ctx, append(s.fence(l), rq.Stmt{SQL: "UPDATE gleipnir_placements SET state = ?, ended_at = ?, contact_at = ?" + of + " AND state = ? AND " + leads + ")",
+		Args: append(append(append([]any{string(p.State), s.now(), p.ContactAt}, number...), string(domain.Placed)), s.as(l)...)})...); err != nil {
+		return "", err
 	}
 	if _, err := s.led(ctx, l); err != nil {
-		return err
+		return "", err
 	}
-	var count int64
-	if err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM gleipnir_placements" + of, Args: number}, &count); err != nil {
-		return err
+	var state string
+	err = s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT state FROM gleipnir_placements" + of, Args: number}, &state)
+	if errs.Is(err, "not_found") {
+		err = ErrNotPlaced
 	}
-	if count == 0 {
-		return ErrNotPlaced
-	}
-	return nil
+	return domain.PlacementState(state), err
 }
 
 // Needs gives the run to the member that has it under this number, until it says that the run was made. It notes the
@@ -447,11 +445,15 @@ func (s *Store) Started(ctx context.Context, p domain.Placement) error {
 
 // Holds answers nil if the member has the run under this number, fetched its needs, and the run has not ended.
 func (s *Store) Holds(ctx context.Context, p domain.Placement) error {
+	return s.holdsIn(ctx, p, "('placed')", ended)
+}
+
+func (s *Store) holdsIn(ctx context.Context, p domain.Placement, states, over string) error {
 	var n int64
 	err := s.DB.QueryOne(ctx, rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM gleipnir_placements p JOIN gleipnir_runs r ON r.id = p.run_id" +
-		" WHERE p.tenant_id = ? AND p.round = ? AND p.position = ? AND p.run_id = ? AND p.member_id = ? AND p.state = ? AND p.needs_at IS NOT NULL" +
-		" AND r.state NOT IN " + ended,
-		Args: []any{s.Tenant, p.Number.Round, p.Number.Position, p.Run, p.Member, string(domain.Placed)}}, &n)
+		" WHERE p.tenant_id = ? AND p.round = ? AND p.position = ? AND p.run_id = ? AND p.member_id = ? AND p.needs_at IS NOT NULL" +
+		" AND p.state IN " + states + " AND r.state NOT IN " + over,
+		Args: []any{s.Tenant, p.Number.Round, p.Number.Position, p.Run, p.Member}}, &n)
 	if err == nil && n == 0 {
 		err = ErrNotPlaced
 	}

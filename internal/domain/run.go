@@ -189,6 +189,18 @@ type Run struct {
 	EndedAt   *int64
 	// ExitStatus is that of the command, if it ended by itself.
 	ExitStatus *int64
+	// ContactAt is, for a lost run, the last moment at which its cluster can have heard from the leader.
+	ContactAt *int64
+	// Late is how a lost run ended after all, when its cluster came back and told it.
+	Late *LateEnd
+}
+
+// LateEnd is an end that came after the clusters had given up the run.
+type LateEnd struct {
+	State      State  `json:"state"`
+	Cause      string `json:"cause"`
+	ExitStatus *int64 `json:"exit_status,omitempty"`
+	At         int64  `json:"at"`
 }
 
 // The types of an event.

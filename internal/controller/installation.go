@@ -165,12 +165,14 @@ func (i *Installation) open(ctx context.Context, l leader) (out taken, err error
 	}{l, true}, &out)
 }
 
-func (i *Installation) placed(ctx context.Context, l leader, p placed, state domain.PlacementState) error {
+func (i *Installation) placed(ctx context.Context, l leader, p placed, state domain.PlacementState, contact *time.Time) error {
 	return i.call(ctx, "POST", "placed", struct {
 		leader
 		placed
 		State domain.PlacementState `json:"state"`
-	}{l, p, state}, nil)
+		// Contact is for a run that is lost: the last moment at which its member can have heard from a leader.
+		Contact *time.Time `json:"last_contact,omitempty"`
+	}{l, p, state, contact}, nil)
 }
 
 func (i *Installation) wentBack(ctx context.Context, l leader) error {
