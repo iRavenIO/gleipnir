@@ -84,12 +84,12 @@ func TestAssignment(t *testing.T) {
 	t.Run("stop", func(t *testing.T) {
 		run := assign(t, w, func(s *controller.AssignmentSpec) { s.Command = []string{"sleep", "600"} })
 		until(t, run, controller.Started, w)
-		stop := map[string]any{"spec": map[string]any{"stop": true}}
+		stop := map[string]any{"spec": map[string]any{"stop": domain.StoppedCause}}
 		require.NoError(t, w.Kube.PatchKind(t.Context(), controller.Assignments, space, controller.NameOf(run), false, stop, nil))
 		began := time.Now()
 		require.Equal(t, domain.StoppedCause, until(t, run, controller.Ended, w).End.Cause)
 		t.Logf("the stop took %s", time.Since(began).Round(time.Second))
-		back := map[string]any{"spec": map[string]any{"stop": false}}
+		back := map[string]any{"spec": map[string]any{"stop": "another cause"}}
 		require.ErrorIs(t, w.Kube.PatchKind(t.Context(), controller.Assignments, space, controller.NameOf(run), false, back, nil), kube.ErrRefused)
 	})
 	t.Run("the limit", func(t *testing.T) {

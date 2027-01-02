@@ -73,6 +73,16 @@ func (s *Server) kinds(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(in)
 		return
 	}
+	if r.Method == "GET" && s.objects[path] == nil && plural(path) {
+		items := []object{}
+		for _, n := range s.names() {
+			if strings.HasPrefix(n, path+"/") {
+				items = append(items, s.objects[n])
+			}
+		}
+		_ = json.NewEncoder(w).Encode(object{"metadata": object{}, "items": items})
+		return
+	}
 	was := s.objects[path]
 	if was == nil {
 		fail(w, http.StatusNotFound, "NotFound")
@@ -118,6 +128,12 @@ func (s *Server) kinds(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail(w, http.StatusMethodNotAllowed, "MethodNotAllowed")
 	}
+}
+
+// plural tells whether a path ends with the name of a kind in a namespace.
+func plural(path string) bool {
+	parts := strings.Split(path, "/")
+	return len(parts) == 7 && parts[4] == "namespaces"
 }
 
 func merge(into, change object) {

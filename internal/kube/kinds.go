@@ -63,3 +63,27 @@ func (c *Client) DeleteKind(ctx context.Context, k Kind, namespace, name, uid st
 	}
 	return err
 }
+
+// ListKind gives the objects of a kind in one namespace, decoded one by one.
+func ListKind[T any](ctx context.Context, c *Client, k Kind, namespace string) ([]T, error) {
+	var out []T
+	for next := ""; ; {
+		q := url.Values{"limit": {"50"}}
+		if next != "" {
+			q.Set("continue", next)
+		}
+		var page struct {
+			Meta struct {
+				Continue string `json:"continue"`
+			} `json:"metadata"`
+			Items []T `json:"items"`
+		}
+		if err := c.send(ctx, "GET", k.path(namespace, "")+"?"+q.Encode(), nil, nil, &page); err != nil {
+			return nil, err
+		}
+		out = append(out, page.Items...)
+		if next = page.Meta.Continue; next == "" {
+			return out, nil
+		}
+	}
+}

@@ -30,8 +30,8 @@ spec:
                     self.run == oldSelf.run && self.number == oldSelf.number && self.level == oldSelf.level && self.image == oldSelf.image
                     && self.command == oldSelf.command && self.timeSeconds == oldSelf.timeSeconds && self.makeBefore == oldSelf.makeBefore
                   message: only stop can change
-                - rule: "!has(oldSelf.stop) || !oldSelf.stop || (has(self.stop) && self.stop)"
-                  message: stop is not taken back
+                - rule: "!has(oldSelf.stop) || (has(self.stop) && self.stop == oldSelf.stop)"
+                  message: the first stop stands
               properties:
                 run: {type: string, maxLength: 64, pattern: "^run_[0-9a-z]+$"}
                 number: {type: string, maxLength: 31, pattern: "^[1-9][0-9]{0,14}[.][1-9][0-9]{0,14}$"}
@@ -44,15 +44,16 @@ spec:
                   items: {type: string, maxLength: 131072}
                 timeSeconds: {type: integer, format: int64, minimum: 1, maximum: 86400}
                 makeBefore: {type: string, format: date-time}
-                stop: {type: boolean}
+                stop: {type: string, minLength: 1, maxLength: 2048}
             status:
               type: object
               properties:
                 state: {type: string, enum: [accepted, started, ended, reported]}
                 object: {type: string, maxLength: 64}
                 runID: {type: string, maxLength: 64}
-                ending: {type: string, maxLength: 1024}
+                ending: {type: string, maxLength: 2048}
                 startedAt: {type: string, format: date-time}
+                endedAt: {type: string, format: date-time}
                 end:
                   type: object
                   required: [state, cause]

@@ -133,7 +133,7 @@ func TestStep_RefusedByName(t *testing.T) {
 		"level_unavailable: this cluster does not offer the level isolated.": func(s *AssignmentSpec) { s.Level = domain.LevelIsolated },
 		"image_not_offered: this cluster does not offer the image other.":    func(s *AssignmentSpec) { s.Image = "other" },
 		"The cluster could not make the run in time.":                        func(s *AssignmentSpec) { s.MakeBefore = s.MakeBefore.Add(-10 * time.Minute) },
-		stopCause: func(s *AssignmentSpec) { s.Stop = true },
+		domain.StoppedCause: func(s *AssignmentSpec) { s.Stop = domain.StoppedCause },
 	} {
 		b := newBench(t, change)
 		require.Equal(t, cause, b.step().End.Cause)
@@ -144,14 +144,14 @@ func TestStep_RefusedByName(t *testing.T) {
 func TestStep_Stop(t *testing.T) {
 	b := newBench(t, nil)
 	b.running()
-	require.NoError(t, b.Kube.PatchKind(t.Context(), Assignments, space, NameOf(b.run), false, fields{"spec": fields{"stop": true}}, nil))
-	require.Equal(t, stopCause, b.step().Ending)
+	require.NoError(t, b.Kube.PatchKind(t.Context(), Assignments, space, NameOf(b.run), false, fields{"spec": fields{"stop": domain.StoppedCause}}, nil))
+	require.Equal(t, domain.StoppedCause, b.step().Ending)
 	require.Nil(t, b.base()["metadata"].(fields)["deletionTimestamp"], "the cause is kept first")
 	b.step()
 	require.NotNil(t, b.base()["metadata"].(fields)["deletionTimestamp"])
 	require.Equal(t, Started, b.step().State, "it is not over while something of it is left")
 	b.server.Set(runs+NameOf(b.run), nil)
-	require.Equal(t, &End{State: domain.Interrupted, Cause: stopCause}, b.step().End)
+	require.Equal(t, &End{State: domain.Interrupted, Cause: domain.StoppedCause}, b.step().End)
 }
 
 func TestStep_TheLimitInSeconds(t *testing.T) {
