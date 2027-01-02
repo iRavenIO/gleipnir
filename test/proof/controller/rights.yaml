@@ -15,6 +15,23 @@ metadata: {name: gleipnir-controller}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: gleipnir-controller}
 subjects: [{kind: ServiceAccount, name: controller, namespace: gleipnir}]
 ---
+# Its own namespace: who it is, which copy works, and the log.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: gleipnir-controller, namespace: gleipnir}
+rules:
+  - {apiGroups: [gleipnir.iraven.io], resources: [members, members/status], verbs: [get, list, watch, patch]}
+  - {apiGroups: [""], resources: [secrets], resourceNames: [gleipnir-member], verbs: [get, patch]}
+  - {apiGroups: [""], resources: [configmaps], verbs: [create, get, list, update, delete]}
+  - {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [create]}
+  - {apiGroups: [coordination.k8s.io], resources: [leases], resourceNames: [gleipnir-controller], verbs: [get, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: gleipnir-controller, namespace: gleipnir}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gleipnir-controller}
+subjects: [{kind: ServiceAccount, name: controller, namespace: gleipnir}]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: gleipnir-controller, namespace: owners}

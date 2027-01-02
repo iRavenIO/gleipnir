@@ -35,9 +35,10 @@ make proof    # a kind cluster with the programs of Aviary: test/proof
 gleipnir migrate    # makes the tables, then ends
 gleipnir api        # answers the routes
 gleipnir follow     # takes runs from the queue and drives them to their end
+gleipnir controller # runs in a cluster and speaks for it
 ```
 
-Each command needs `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_GLEIPNIR_DB_URL` and `ODIN_CACHE_URL`. `follow` also needs `GLEIPNIR_PLACE`, the kind of the place where runs happen. The only kind today is `fake`: it runs a command as an ordinary process of the machine and **closes nothing in**. It is only in a program built with `-tags fakeplace`; every other program refuses to start with it. For `fake`, `GLEIPNIR_ADAPTERS` can name a folder that holds a folder of programs for each adapter, like [`test/proof/adapter`](test/proof/adapter).
+Each of the first three needs `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_GLEIPNIR_DB_URL` and `ODIN_CACHE_URL`. `follow` also needs `GLEIPNIR_PLACE`, the kind of the place where runs happen. The only kind today is `fake`: it runs a command as an ordinary process of the machine and **closes nothing in**. It is only in a program built with `-tags fakeplace`; every other program refuses to start with it. For `fake`, `GLEIPNIR_ADAPTERS` can name a folder that holds a folder of programs for each adapter, like [`test/proof/adapter`](test/proof/adapter).
 
 One copy of `follow` at a time speaks for `fake`; the others wait until it has not called for 30 seconds. When a copy is killed, nobody knows how its runs ended. They are shown as `cut_off`, stay in the state they had, and no other copy starts them again.
 
@@ -92,7 +93,7 @@ tar -cf folder.tar -C my-folder .
 
 ## Members
 
-A member is a cluster whose controller joined. A cluster can join and be confirmed today, but there is no controller yet. A run for a confirmed cluster waits in the queue until a controller takes it. This version works with one cluster at a time.
+A member is a cluster whose controller joined. A run for a confirmed cluster waits in the queue until a controller takes it. This version works with one cluster at a time.
 
 **The keys.** `gleipnir members key <file>` makes the key of an administrator, on a machine of their own. Its public half goes into a file that is made when Odin is installed. `api` and `follow` can read that file, and must not be able to write it:
 
@@ -147,6 +148,27 @@ After `gleipnir members administrators` the command prints a `checkpoint`; `glei
 
 The answer is an administrator's: set the member to `gone`, take a cluster in anew, and change the keys that the runs in its list could use.
 
+**The controller.** `gleipnir controller` runs in the cluster, best in two copies. A Lease lets one of them work. It calls the installation, and nobody calls it. It needs these things in its own namespace:
+
+- the kinds of [`chart/crds`](chart/crds), an empty Secret `gleipnir-member`, and a `Member` with the name `gleipnir`
+- the rights in [`test/proof/controller/rights.yaml`](test/proof/controller/rights.yaml)
+
+| Variable | What it is |
+|---|---|
+| `GLEIPNIR_URL` | the address of the installation, with `https://` |
+| `GLEIPNIR_JOIN_WORD_FILE` | the file with the word; needed until the cluster has joined |
+| `GLEIPNIR_CORE_KEYS` | the public keys of the core of this cluster, with commas between them |
+| `GLEIPNIR_RUNS_NAMESPACE` | the namespace for the runs; one for all owners in this version |
+| `GLEIPNIR_ROOM` | how many runs may live here at once, 10 if it is not set |
+| `GLEIPNIR_ACCOUNT` | the account of its pod, `gleipnir-controller` if it is not set |
+
+`kubectl get members.gleipnir.iraven.io` shows the id, the fingerprint to compare, the round, whether the log went back, and an alarm.
+
+- An alarm says that the installation named a round or a change that does not count. The log stays as it was. The alarm ends with the next answer that is right.
+- With `drain: true` in the `Member` nothing new comes here. What runs goes on.
+- The Secret holds the key of the cluster. If the controller dies between the join and the writing of the Secret, the word is used up: make a new one.
+- A run with a folder or with named outputs ends as `interrupted` on a cluster in this version.
+
 **After a restore.** Write down the checkpoint that `gleipnir members list` prints, with every backup of the database. After an older database was put back:
 
 1. Start `api` again, and leave `follow` stopped. An `api` that ran on remembers the longer list and refuses the shorter one, so until then the command shows only an error 500.
@@ -156,6 +178,12 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 5. Run `gleipnir members list`, and make the changes again that came after the backup. Begin with `gone`: until then a member that you had set to `gone` counts again. A cluster that joined after the backup must join again, with a new word.
 
 Every answer to `take` counts one up, also an answer without runs, and the leader names the last count (`seen`) in every call. A database that counts fewer was put back. It gives out nothing until the leader has sent what its log holds. Then it goes on by itself. A run that may have run already ends as `interrupted` with the cause "Restored from a backup; not known whether it ran." A leader that names no count, or an old one, leaves the restore unnoticed, and a run can start a second time.
+
+The controller keeps the newest list that it saw too, in its Secret, and shows an alarm when the installation has fewer changes. When you have compared the list as above, take that checkpoint out and start the controller again:
+
+```sh
+kubectl -n <namespace> patch secret gleipnir-member --type=json -p '[{"op":"remove","path":"/data/checkpoint"}]'
+```
 
 If the checkpoint in the trust file is newer than the backup, `api` refuses this database. Put back a newer one.
 

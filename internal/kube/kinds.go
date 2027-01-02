@@ -25,6 +25,9 @@ type Meta struct {
 // path is that of the objects in one namespace, or of those that are in none.
 func (k Kind) path(namespace, name string) string {
 	at := "/apis/" + k.Group + "/" + k.Version
+	if k.Group == "" {
+		at = "/api/" + k.Version
+	}
 	if namespace != "" {
 		at += "/namespaces/" + url.PathEscape(namespace)
 	}
