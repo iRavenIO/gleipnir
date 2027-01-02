@@ -1,0 +1,47 @@
+# The test bed
+
+`make proof` makes a cluster of [kind](https://kind.sigs.k8s.io) with three nodes, puts the programs of
+[Aviary](https://github.com/iRavenIO/aviary) on it, and runs work there. Aviary is the base of Gleipnir: its operator turns an
+object of the kind `Run` into pods. Nothing of Gleipnir runs here yet.
+
+| File | What it is |
+|---|---|
+| `base.commit` | The commit of Aviary that everything is built from. Another base is a change of this one line |
+| `kind.yaml` | The three nodes |
+| `proof.sh` | Builds the images, installs the chart of Aviary and runs the tests |
+
+It needs an arm64 machine with Docker, git, kubectl, helm, jq, python3 and kind 0.24 or newer. It takes about nine minutes on the
+standard arm64 runner of GitHub, where the workflow "Proof" runs it for a change of this folder or by hand. `KEEP=yes` leaves the
+cluster. It opens connections to one public address, `1.1.1.1:443`, because Aviary proves before each run that a box does not reach the
+internet. `OUTSIDE` names another.
+
+## What it shows
+
+1. The cluster enforces network policies. The chart of Aviary checks that before it installs anything, and stops when it is not so.
+2. A `Run` for `sh -c 'true'` ends as `completed`, had one box, and leaves no pod and no namespace.
+3. What happens when the state of a `Run` goes back.
+
+## When the state of a run goes back
+
+The database of a cluster can lose its last writes, or be put back from a backup. The test reads the `Run` from etcd, lets the work
+end, and writes the old object into etcd again. Seen on 2 January 2027 with Aviary `080b887` and Kubernetes 1.37.0:
+
+| The state that came back | Does the work start again? | How the run ends |
+|---|---|---|
+| `running`, in the middle of the work | **No.** One box in all | `failed`, `machine_lost`: "The namespace of the run is gone." |
+| None: the moment after the create | **Yes.** A second box, with a new id of the run | `completed` |
+
+```
+put back: {"state":"running","id":"run_01MBAGV6GGK6T5KS8DMP7VK4SJ"}
+ANSWER running: 1 boxes in all; the id was run_01MBAGV6GGK6T5KS8DMP7VK4SJ and is run_01MBAGV6GGK6T5KS8DMP7VK4SJ
+put back: {"state":null,"id":null}
+ANSWER created: 2 boxes in all; the id was run_01MBAGWXTS7CN57MBWHC570BRY and is run_01MBAGYBMC0VYSWYDW0XH4106M
+```
+
+So for whoever makes a `Run`:
+
+- The object alone does not keep work from starting twice. What must not start twice needs a record outside the database of the cluster.
+- A run that ended well can later read as `failed`. The first end that was heard is the one that counts.
+- A change of the id in the state of a `Run` is the sign that its work began again.
+
+The states between the two, such as `preparing`, were not tried. The test fails when one of these two answers changes.
