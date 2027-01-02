@@ -874,7 +874,7 @@ components:
             additionalProperties: false
             properties:
               id: { type: string, pattern: "^run_" }
-              owner: { type: string }
+              owner: { $ref: "#/components/schemas/OwnerSpace" }
               level: { type: string }
               members: { type: array, items: { type: string }, description: "the members it may go to; empty when it may go to any" }
         placements: { type: array, items: { $ref: "#/components/schemas/OpenPlacement" } }
@@ -920,13 +920,14 @@ components:
       properties:
         seen: { $ref: "#/components/schemas/Seen" }
         unknown: { $ref: "#/components/schemas/RunIDs" }
+    OwnerSpace: { type: string, pattern: "^gl-[a-z2-7]{20}$", description: "the name of the owner's namespace on the clusters; it does not say who the owner is" }
     Needs:
       type: object
       required: [id, owner, kind, level, image, command, limits, inputs, outputs, workspace]
       additionalProperties: false
       properties:
         id: { type: string, pattern: "^run_" }
-        owner: { type: string }
+        owner: { $ref: "#/components/schemas/OwnerSpace" }
         kind: { type: string }
         level: { type: string }
         image: { type: string }

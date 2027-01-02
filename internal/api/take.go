@@ -105,7 +105,8 @@ func (h *Handlers) asLeader(r *http.Request, in any, words *leaderWords, most in
 }
 
 type takenRun struct {
-	ID    string `json:"id"`
+	ID string `json:"id"`
+	// Owner is the name of the owner's namespace on the clusters. Who that is stays here.
 	Owner string `json:"owner"`
 	Level string `json:"level"`
 	// Members are those that it may go to, if it is bound.
@@ -145,14 +146,25 @@ func (h *Handlers) takeRuns(w http.ResponseWriter, r *http.Request) error {
 		default:
 			runs, seen, err = h.Store.Take(r.Context(), l, call, in.Want)
 		}
+		if err != nil {
+			return err
+		}
 		out.Seen = seen.String()
+		of := make([]string, 0, len(runs))
 		for _, t := range runs {
-			out.Runs = append(out.Runs, takenRun{t.ID, t.Owner, t.Level, t.Bound})
+			of = append(of, t.Owner)
+		}
+		spaces, err := h.Store.Spaces(r.Context(), of)
+		if err != nil {
+			return err
+		}
+		for _, t := range runs {
+			out.Runs = append(out.Runs, takenRun{t.ID, spaces[t.Owner], t.Level, t.Bound})
 		}
 		for _, p := range open {
 			out.Placements = append(out.Placements, openPlacement{p.Run, p.Member, p.Number.String()})
 		}
-		return err
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -304,6 +316,10 @@ func (h *Handlers) needs(w http.ResponseWriter, r *http.Request) error {
 			pieces = append(pieces, piece{i.Position, i.Bytes, i.SHA256})
 		}
 	}
+	spaces, err := h.Store.Spaces(r.Context(), []string{run.Owner})
+	if err != nil {
+		return err
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	return httpx.JSON(w, http.StatusOK, struct {
 		ID      string        `json:"id"`
@@ -319,7 +335,7 @@ func (h *Handlers) needs(w http.ResponseWriter, r *http.Request) error {
 		Workspace []piece `json:"workspace"`
 		// Installation is the address that the program reaches, for a run that may.
 		Installation string `json:"installation,omitempty"`
-	}{run.ID, run.Owner, run.Kind, run.Level, run.Image, run.Command, run.Limits, run.Inputs, run.Outputs, pieces, h.reached(run)})
+	}{run.ID, spaces[run.Owner], run.Kind, run.Level, run.Image, run.Command, run.Limits, run.Inputs, run.Outputs, pieces, h.reached(run)})
 }
 
 // folderPiece sends one piece of the folder to the member that fetched the needs, also after it made the run, since the
