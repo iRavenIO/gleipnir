@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func newBench(t *testing.T, change func(*AssignmentSpec)) *bench {
 	t.Helper()
 	clk := testkit.Clock(time.Date(2027, 1, 2, 8, 0, 0, 0, time.UTC))
 	b := &bench{t: t, server: kubetest.New(t, clk), clock: clk, run: ids.New("run")}
-	b.server.Set(policyAt, fields{"spec": fields{"levels": []any{fields{"name": "container"}}, "images": []any{fields{"name": "standard"}}}})
+	b.server.Set(policyAt, fields{"spec": fields{"levels": []any{fields{"name": "container"}}, "images": []any{fields{"name": "standard", "for": []any{"command"}}}}})
 	b.Work = b.copyOf(b.server.Pod())
 	require.NoError(t, b.Owners.Make(t.Context(), space))
 	spec := AssignmentSpec{Run: b.run, Number: "2.17", Level: domain.LevelNormal, Image: domain.ImageStandard, Command: []string{"sh", "-c", "true"},
@@ -141,6 +142,15 @@ func TestStep_RefusedByName(t *testing.T) {
 		require.Equal(t, cause, b.step().End.Cause)
 		require.Nil(t, b.base(), "no run was made")
 	}
+}
+
+// The policy may have images for agents alone, and names that a run cannot have.
+func TestPolicy_ImagesForCommands(t *testing.T) {
+	var p basePolicy
+	require.NotNil(t, p.images(), "none is not the same as nothing said")
+	require.NoError(t, json.Unmarshal([]byte(`{"spec":{"images":[{"name":"standard","for":["command","goose"]},{"name":"goose","for":["goose"]},{"name":"all"},`+
+		`{"name":"`+strings.Repeat("a", 64)+`","for":["command"]},{"name":"skein","for":["command"]}]}}`), &p))
+	require.Equal(t, []string{"standard", "skein"}, p.images())
 }
 
 func TestStep_Stop(t *testing.T) {

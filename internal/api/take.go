@@ -515,13 +515,20 @@ func (h *Handlers) runsOnMember(w http.ResponseWriter, r *http.Request) error {
 	}{out, more})
 }
 
-// where finds the place of a new run: one that needs no confirmation, which only a program built for tests has, or
-// the cluster that the signed changes say is active. The leader of the clusters may choose another for a run that names none.
-func (h *Handlers) where(r *http.Request, id string) (store.Place, error) {
+// where finds the place of a new run that has its image: one that needs no confirmation, which only a program built for tests has,
+// or the cluster that the signed changes say is active. The leader of the clusters may choose another for a run that names none.
+func (h *Handlers) where(r *http.Request, id, image string) (store.Place, error) {
 	at, err := h.Store.Place(r.Context(), id)
-	if !errors.Is(err, store.ErrNoPlace) || h.Members == nil {
-		return at, err
+	if errors.Is(err, store.ErrNoPlace) && h.Members != nil {
+		at, err = h.cluster(r, id)
 	}
+	if err == nil && !at.HasImage(image) {
+		err = errs.New("image_unavailable", map[string]any{"image": image})
+	}
+	return at, err
+}
+
+func (h *Handlers) cluster(r *http.Request, id string) (store.Place, error) {
 	list, err := h.Members.List(r.Context())
 	if err != nil {
 		return store.Place{}, err
@@ -531,7 +538,7 @@ func (h *Handlers) where(r *http.Request, id string) (store.Place, error) {
 			continue
 		}
 		at := store.Place{ID: e.ID, Kind: store.KindCluster, Offer: domain.Offer{Levels: e.Offers(), ServeBelow: e.ServeBelow}}
-		if e.ServeBelow != "" {
+		if at.Images, err = h.Store.Images(r.Context(), e.ID); err == nil && e.ServeBelow != "" {
 			at.By, err = h.Store.ServeBelowBy(r.Context(), e.ID)
 		}
 		return at, err
@@ -554,6 +561,8 @@ func said(s store.Said) error {
 		return httpx.Invalid("term")
 	case s.LogHead < 0 || s.LogHead > mostTerm:
 		return httpx.Invalid("log_head")
+	case len(s.Images) > domain.MostImages || slices.ContainsFunc(s.Images, func(name string) bool { return !domain.ImageAllowed(name) }):
+		return httpx.Invalid("images")
 	}
 	return nil
 }

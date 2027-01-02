@@ -52,7 +52,6 @@ const KeepFiles = 30 * 24 * time.Hour
 
 var kinds = map[string]bool{KindCommand: true}
 var levels = map[string]bool{LevelNormal: true, LevelIsolated: true}
-var images = map[string]bool{ImageStandard: true}
 
 // Limits are the bounds of a run.
 type Limits struct {
@@ -95,7 +94,7 @@ func (r Request) Check() string {
 		return "kind"
 	case r.Level != "" && !levels[r.Level]:
 		return "level"
-	case !images[r.Image]:
+	case !ImageAllowed(r.Image):
 		return "image"
 	case !commandAllowed(r.Command):
 		return "command"

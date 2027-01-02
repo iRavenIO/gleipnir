@@ -436,9 +436,10 @@ func TestCommand(t *testing.T) {
 	i.until("it leads", 2*time.Minute, func() bool { return shows(t).Leads })
 
 	t.Run("a credential for the gateway, and none in the box", func(t *testing.T) {
+		// It runs in an image of the policy that is not the standard one, which the installation knows from the controller.
 		// The program says what its variable holds, and how many of its files and processes hold a credential. The search has the mark in two
 		// parts, so that it does not find itself.
-		status, out := i.call("POST", "runs", map[string]any{"kind": "command", "image": domain.ImageStandard, "scopes": []string{"huginn.call"},
+		status, out := i.call("POST", "runs", map[string]any{"kind": "command", "image": "second", "scopes": []string{"huginn.call"},
 			"command": []string{"sh", "-c", `m=credential-of; m=$m-a-run; echo "variable: $ODIN_TOKEN"; echo "found: $( (env; cat /proc/[0-9]*/environ; grep -rs "$m" /etc /run /tmp /var /workspace /home /root) 2>/dev/null | grep -c "$m")"`}})
 		require.Equal(t, 201, status, out)
 		run := out["id"].(string)

@@ -73,6 +73,23 @@ A program in a run can create runs at the same address, with the credential of i
 - The setting `gleipnir.run.levels` says who may ask for which level: the id of a group, or `*` for everybody, and its levels with commas between them. While it is empty everybody may ask for both. Once it names anything, who is in none of its groups may ask for what `*` says, and without `*` for nothing: `403 level_not_allowed`. A key that acts for nobody is in no group.
 - The level `isolated` was not tried on a cluster yet, so no member should offer it.
 
+## The image of a run
+
+A run names its image. It is a name, never an address: the administrator of a cluster says what stands behind it.
+
+- The names are those in `images` of the cluster's policy that are `for: ["command"]`. Every cluster should have `standard`. A name has at most 63 small letters, digits, `.`, `_` and `-`; a longer one cannot be used.
+- The controller tells the installation its names, and a change within half a minute. `GET /gleipnir/v1/members` shows them.
+- A run goes only to a member that offers its image. No such member, or a `place` without it: `409 image_unavailable`, and no run is made.
+- When a name goes from the policy before the run has started, the run ends as `failed`, and the cause names the image.
+
+To offer an image of your own, build it, push it where the cluster can pull it, and add it to the policy by its digest:
+
+```yaml
+images:
+  - {name: standard, reference: "ghcr.io/example/standard@sha256:...", for: ["command"]}
+  - {name: skein, reference: "ghcr.io/example/skein@sha256:...", for: ["command"]}
+```
+
 ## A program that starts a run once
 
 A program that starts runs by itself, such as a scheduler, can give a create an `origin` in place of an `Idempotency-Key`. One origin gives one run: the same origin again answers `200` with the run that is there. The setting `gleipnir.origin.clients` names the programs, by the clients of their keys.

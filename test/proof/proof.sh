@@ -93,7 +93,8 @@ jq -n --arg system "${image[system]}" --arg keeper "${image[keeper]}" --arg base
       outsideTarget: $outside,
       levels: [{name: "container"}],
       secrets: "sealed",
-      images: [{name: "standard", reference: $base, for: ["command"], architectures: ["arm64"]}],
+      images: [{name: "standard", reference: $base, for: ["command"], architectures: ["arm64"]},
+        {name: "second", reference: $base, for: ["command"], architectures: ["arm64"]}],
       machine: {cpu: "500m", memory: "512Mi", disk: "1Gi"}},
     relay: {clientRanges: [$control]},
     core: {volume: {size: "5Gi"}}}' > "$work/values.json"

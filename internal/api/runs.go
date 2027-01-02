@@ -111,7 +111,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 		return fault(err)
 	}
 	if first == nil {
-		at, err := h.where(r, in.Place)
+		at, err := h.where(r, in.Place, in.Image)
 		if errors.Is(err, store.ErrNoPlace) && in.Place != "" {
 			return httpx.Invalid("place")
 		}

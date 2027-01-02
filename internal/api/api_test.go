@@ -153,7 +153,7 @@ func TestCreate(t *testing.T) {
 
 	for field, body := range map[string]string{
 		"kind": strings.Replace(hi, `"command","l`, `"agent","l`, 1), "level": strings.Replace(hi, "normal", "other", 1),
-		"image": strings.Replace(hi, "standard", "other", 1), "privileged": strings.Replace(hi, "{", `{"privileged":true,`, 1),
+		"image": strings.Replace(hi, "standard", "a/other:1", 1), "privileged": strings.Replace(hi, "{", `{"privileged":true,`, 1),
 		"limits.time_seconds": strings.Replace(hi, "60", "0", 1), "place": strings.Replace(hi, "{", `{"place":"plc_no",`, 1),
 	} {
 		e := b.refused("invalid_request", 400, me, "POST", runs, "c", body)

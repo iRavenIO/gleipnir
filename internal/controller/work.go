@@ -97,11 +97,7 @@ func (w *Work) make(ctx context.Context, as *kube.Client, a Assignment) (Assignm
 	if !known || !p.offers(level) {
 		return w.end(ctx, a, End{State: domain.Failed, Cause: "level_unavailable: this cluster does not offer the level " + a.Spec.Level + "."})
 	}
-	if !slices.ContainsFunc(p.Spec.Images, func(i struct {
-		Name string `json:"name"`
-	}) bool {
-		return i.Name == a.Spec.Image
-	}) {
+	if !slices.Contains(p.images(), a.Spec.Image) {
 		return w.end(ctx, a, End{State: domain.Failed, Cause: "image_not_offered: this cluster does not offer the image " + a.Spec.Image + "."})
 	}
 	var folder *BaseFolder
@@ -115,7 +111,7 @@ func (w *Work) make(ctx context.Context, as *kube.Client, a Assignment) (Assignm
 	}
 	in := baseRun{APIVersion: baseGroup + "/v1alpha1", Kind: "Run",
 		Meta: kube.Meta{Name: a.Meta.Name, Namespace: a.Meta.Namespace, Annotations: map[string]string{numberNote: a.Spec.Number}},
-		Spec: baseSpec{CreatedBy: owners.User(a.Meta.Namespace), Program: baseProgram{Kind: "command", Argv: a.Spec.Command}, Interaction: "none", Life: "task",
+		Spec: baseSpec{CreatedBy: owners.User(a.Meta.Namespace), Program: baseProgram{Kind: baseCommand, Argv: a.Spec.Command}, Interaction: "none", Life: "task",
 			Level: level, Image: a.Spec.Image,
 			// The base counts in minutes. The controller holds the seconds, and this is for a cluster without a controller.
 			Settings: map[string]any{"run.maxMinutes": (a.Spec.TimeSeconds + 59) / 60}}}
@@ -339,6 +335,17 @@ func (w *Work) remove(ctx context.Context, space, name string) error {
 
 func (w *Work) policy(ctx context.Context) (p basePolicy, err error) {
 	return p, w.Kube.GetKind(ctx, Policies, "", "aviary", &p)
+}
+
+// images are the names of the images that the cluster has for commands.
+func (p basePolicy) images() []string {
+	out := []string{}
+	for _, i := range p.Spec.Images {
+		if slices.Contains(i.For, baseCommand) && domain.ImageAllowed(i.Name) && len(out) < domain.MostImages {
+			out = append(out, i.Name)
+		}
+	}
+	return out
 }
 
 // offers tells whether the cluster has a level of the base.

@@ -30,6 +30,8 @@ type Installation struct {
 	round, term int64
 	free        int
 	tags        []string
+	// images are nil until the policy of the cluster was read.
+	images []string
 	// named is the round that the last answer named. Only an alarm is made of it.
 	named int64
 	// failed says that the last call for the changes had no answer.
@@ -113,8 +115,12 @@ func (i *Installation) Changes(ctx context.Context, after int64) ([]members.Sign
 		Round   int64            `json:"round"`
 		Changes []members.Signed `json:"changes"`
 	}
-	err := i.call(ctx, "POST", "call", map[string]any{"protocol": members.Protocol, "members": after, "round": i.round, "term": i.term, "free": i.free,
-		"tags": append([]string{}, i.tags...)}, &out)
+	says := map[string]any{"protocol": members.Protocol, "members": after, "round": i.round, "term": i.term, "free": i.free,
+		"tags": append([]string{}, i.tags...)}
+	if i.images != nil {
+		says["images"] = i.images
+	}
+	err := i.call(ctx, "POST", "call", says, &out)
 	i.named, i.failed = out.Round, err != nil
 	return out.Changes, out.Version, err
 }

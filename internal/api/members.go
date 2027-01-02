@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/errs"
@@ -49,6 +50,7 @@ type member struct {
 	Alarm       *string         `json:"alarm"`
 	// What runs get here. Note says it in words where a run may get less than it asks for.
 	Levels       []string `json:"levels"`
+	Images       []string `json:"images"`
 	ServeBelow   string   `json:"serve_below"`
 	ServeBelowBy *string  `json:"serve_below_by"`
 	Note         string   `json:"note,omitempty"`
@@ -96,7 +98,8 @@ func (h *Handlers) listMembers(w http.ResponseWriter, r *http.Request) error {
 		v := member{ID: m.ID, Kind: m.Kind, State: m.State, Address: m.Address, Vote: m.Vote, PublicKey: m.PublicKey, CorePin: m.CorePin,
 			Tags: tags{m.Measured, m.Stated, m.Tags}, Protocol: m.Protocol, Version: m.Version, CreatedAt: moment(m.CreatedAt),
 			LastCall: momentOr(m.LastCall), Free: m.Free, Round: m.Round, Term: m.Term, ListVersion: m.ListVersion, LogHead: m.LogHead,
-			Alarm: m.Alarm, AlarmAt: momentOr(m.AlarmAt), Levels: m.Levels, ServeBelow: m.ServeBelow}
+			Alarm: m.Alarm, AlarmAt: momentOr(m.AlarmAt), Levels: m.Levels, ServeBelow: m.ServeBelow,
+			Images: domain.Offer{Images: m.Images}.ImageNames()}
 		if m.ServeBelow != "" {
 			v.ServeBelowBy, v.Note = &m.ServeBelowBy, servedBelow
 		}
@@ -330,6 +333,7 @@ func (h *Handlers) memberCall(w http.ResponseWriter, r *http.Request) error {
 		Round   int64           `json:"round"`
 		Term    int64           `json:"term"`
 		LogHead int64           `json:"log_head"`
+		Images  []string        `json:"images"`
 	}
 	if err := httpx.Decode(r, &in, httpx.MaxBody); err != nil {
 		return err
@@ -341,7 +345,7 @@ func (h *Handlers) memberCall(w http.ResponseWriter, r *http.Request) error {
 	if in.Members < 0 || in.Members > mostTerm {
 		return httpx.Invalid("members")
 	}
-	says := store.Said{Protocol: in.Protocol, Members: in.Members, Tags: in.Tags, Check: in.Check, Free: in.Free, Round: in.Round, Term: in.Term, LogHead: in.LogHead}
+	says := store.Said{Protocol: in.Protocol, Members: in.Members, Tags: in.Tags, Check: in.Check, Free: in.Free, Round: in.Round, Term: in.Term, LogHead: in.LogHead, Images: in.Images}
 	if err := said(says); err != nil {
 		return err
 	}
