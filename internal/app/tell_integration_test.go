@@ -62,11 +62,13 @@ func TestRuns_AreRecordedInTheLedger(t *testing.T) {
 	require.NoError(t, os.WriteFile(token, []byte(sendtest.Token), 0o600))
 	s.env = append(s.env, "ODIN_VOR_URL="+vor.URL, "ODIN_VOR_DIR="+filepath.Join(t.TempDir(), "vor"), "ODIN_VOR_TOKEN_FILE="+token)
 	entry(t, s.stack.Cache(), cache.Key("odin", "install"), `{"v":1,"state":"installed","version":"`+version.Release+`","products":["gleipnir","vor"]}`)
+	// A copy that an earlier test killed keeps its turn to record for half a minute.
+	require.NoError(t, s.stack.Cache().Del(t.Context(), cache.Key("gleipnir", "recorder")))
 	s.migrate()
 	api := s.start("api")
 	s.start("follow")
 	s.url = "http://" + api.public
 	me := s.issuer.Token(t, map[string]any{"role": "admin"})
 	require.Equal(t, "completed", s.ended(me, s.create(me, 60, "true"))["state"])
-	require.Eventually(t, func() bool { return slices.Equal(vor.Actions(), []string{ledger.RunStarted, ledger.RunEnded}) }, 20*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { return slices.Equal(vor.Actions(), []string{ledger.RunStarted, ledger.RunEnded}) }, 30*time.Second, 50*time.Millisecond)
 }
