@@ -1,0 +1,31 @@
+# The test bed on a cluster of kind inside the run (test/proof). The base has images for arm64 only.
+# No rule of the branch waits for it.
+name: Proof
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [test/proof/**, .github/workflows/proof.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    name: A cluster with the programs of the base
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go install sigs.k8s.io/kind@v0.33.0
+      - run: make proof

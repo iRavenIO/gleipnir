@@ -1,4 +1,4 @@
-.PHONY: build check test itest openapi
+.PHONY: build check test itest proof openapi
 
 VERSION ?= 0.0.0
 
@@ -24,6 +24,10 @@ itest:
 	go test -v -timeout 30m -tags=integration,fakeplace ./...
 	@echo "The rules of the placements again, on the real rqlite:"
 	GLEIPNIR_TEST_RQLITE=1 go test -v -count=1 -p 1 -timeout 30m -tags=integration -run '$(PLACEMENTS)' ./internal/store ./internal/api ./internal/follow
+
+# A cluster of kind with the programs of the base. It needs an arm64 machine with Docker.
+proof:
+	test/proof/proof.sh
 
 openapi:
 	go test -run OpenAPI ./...

@@ -26,6 +26,7 @@ make build    # bin/gleipnir
 make check    # format, vet and staticcheck
 make test     # the unit tests
 make itest    # the tests against the development stack
+make proof    # a kind cluster with the programs of Aviary: test/proof
 ```
 
 ## Run
