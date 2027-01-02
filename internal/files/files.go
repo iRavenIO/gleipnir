@@ -6,9 +6,7 @@ import (
 	"io"
 	"strconv"
 
-	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/odin/pkg/blob"
-	"github.com/iRavenIO/odin/pkg/ids"
 )
 
 // Store is Gleipnir's part of the object store.
@@ -19,23 +17,10 @@ type Store interface {
 	List(ctx context.Context, prefix, after string) ([]blob.Object, error)
 }
 
-// OfRun is the folder of all files of a run. That of a run of a set lies in the folder of the set.
-func OfRun(r domain.Run) string {
-	if r.Set != "" {
-		return Of(r.Set) + Of(r.ID)
-	}
-	return Of(r.ID)
-}
+// Of is the folder of all files of a run.
+func Of(run string) string { return "runs/" + run + "/" }
 
-// Of is the folder of all files of a set, or of a run that belongs to none.
-func Of(id string) string {
-	if ids.Valid(id, "set") {
-		return "sets/" + id + "/"
-	}
-	return "runs/" + id + "/"
-}
-
-// Input is the folder of the parts of an input, in the folder of a run or a set.
+// Input is the folder of the parts of an input, in the folder of a run.
 func Input(of, input string) string { return of + "inputs/" + input + "/" }
 
 // Output is where an older release kept the output of the event at a position, in the folder of a run.

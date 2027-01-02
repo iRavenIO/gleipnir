@@ -31,7 +31,7 @@ func leads(t *testing.T, s *store.Store, waiting int) (store.Leader, []string) {
 		require.NoError(t, err)
 	}
 	write("INSERT INTO gleipnir_members (id, kind, name, state, address, vote, public_key, core_pin, tags_measured, tags_stated, tags_granted, protocol,"+
-		" version, default_level, adapters, tenant_id, created_at, updated_at) VALUES (?, 'cluster', ?, 'active', '', 1, '', '[]', '[]', '[]', '[]', 1, '', 'normal', '[]', ?, 1, 1)",
+		" version, default_level, tenant_id, created_at, updated_at) VALUES (?, 'cluster', ?, 'active', '', 1, '', '[]', '[]', '[]', '[]', 1, '', 'normal', ?, 1, 1)",
 		member, member, s.Tenant)
 	write("INSERT INTO gleipnir_member_changes (tenant_id, version, change, key, signature, made_by, created_at) VALUES (?, 1, '', '', '', '', 1)", s.Tenant)
 	var made []string

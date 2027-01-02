@@ -50,8 +50,8 @@ func (s *Store) Join(ctx context.Context, word string, m Member, keyHash string)
 		rq.Stmt{SQL: "UPDATE gleipnir_member_words SET used_at = ?, member_id = ? WHERE hash = ? AND tenant_id = ? AND used_at IS NULL AND expires_at > ?",
 			Args: []any{now, m.ID, word, s.Tenant, now}},
 		rq.Stmt{SQL: "INSERT INTO gleipnir_members (id, kind, name, state, address, vote, public_key, core_pin, tags_measured, tags_stated, tags_granted," +
-			" protocol, version, key_hash, default_level, adapters, tenant_id, created_at, updated_at)" +
-			" SELECT ?, ?, ?, ?, ?, 0, ?, ?, '[]', '[]', '[]', ?, ?, ?, ?, '[]', ?, ?, ? FROM gleipnir_member_words WHERE hash = ? AND member_id = ?" +
+			" protocol, version, key_hash, default_level, tenant_id, created_at, updated_at)" +
+			" SELECT ?, ?, ?, ?, ?, 0, ?, ?, '[]', '[]', '[]', ?, ?, ?, ?, ?, ?, ? FROM gleipnir_member_words WHERE hash = ? AND member_id = ?" +
 			" ON CONFLICT DO NOTHING",
 			Args: []any{m.ID, KindCluster, m.ID, string(members.Pending), m.Address, m.PublicKey, string(pin), m.Protocol, m.Version, keyHash,
 				domain.LevelNormal, s.Tenant, now, now, word, m.ID}},

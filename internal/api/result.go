@@ -34,19 +34,7 @@ func (h *Handlers) kept(r *http.Request) (*domain.Run, []domain.ResultPart, erro
 	if !found.State.Ended() || found.EndedAt == nil {
 		return nil, nil, errs.New("run_not_ended")
 	}
-	endedAt := found.EndedAt
-	if found.Set != "" {
-		// The files of a run of a set are those of the set and stay as long.
-		set, err := h.Store.Set(r.Context(), found.Owner, found.Set)
-		if err != nil {
-			return nil, nil, err
-		}
-		if set == nil {
-			return nil, nil, errors.New("api: the set of a run is not there")
-		}
-		endedAt = set.EndedAt
-	}
-	if h.removed(endedAt) {
+	if h.removed(found.EndedAt) {
 		return nil, nil, errs.New("result_removed")
 	}
 	parts, err := h.Store.Result(r.Context(), found.ID)
@@ -91,7 +79,7 @@ func (h *Handlers) send(w http.ResponseWriter, r *http.Request, of domain.Run, p
 	var body io.ReadCloser = http.NoBody
 	if p.Bytes > 0 {
 		var err error
-		if body, err = h.Files.Get(r.Context(), files.Result(files.OfRun(of), p.Number)); err != nil {
+		if body, err = h.Files.Get(r.Context(), files.Result(files.Of(of.ID), p.Number)); err != nil {
 			return away(err)
 		}
 	}

@@ -1,7 +1,0 @@
-#!/bin/sh
-# line <name> <exit status> <seconds>
-set -eu
-sleep "$3"
-echo "the result of $1" > "$1.txt"
-printf '{"scenario":"%s"}\n' "$1" > result.json
-exit "$2"

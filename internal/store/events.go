@@ -61,8 +61,8 @@ func (s *Store) Log(ctx context.Context, run string) (domain.Log, error) {
 
 // Unmoved gives output that an older release kept in rows: the first events of one run, or none.
 func (s *Store) Unmoved(ctx context.Context, limit int) (domain.Run, []domain.Event, error) {
-	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT u.run_id, COALESCE(r.set_id, ''), u.position, u.happened_at, u.type, COALESCE(u.stream, '')," +
-		" u.data, COALESCE(u.bytes, 0), COALESCE(u.in_store, 0) FROM gleipnir_unmoved u LEFT JOIN gleipnir_runs r ON r.id = u.run_id" +
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT u.run_id, u.position, u.happened_at, u.type, COALESCE(u.stream, '')," +
+		" u.data, COALESCE(u.bytes, 0), COALESCE(u.in_store, 0) FROM gleipnir_unmoved u" +
 		" WHERE u.run_id = (SELECT MIN(run_id) FROM gleipnir_unmoved) ORDER BY u.position LIMIT ?", Args: []any{limit}})
 	if err != nil {
 		return domain.Run{}, nil, err
@@ -72,7 +72,7 @@ func (s *Store) Unmoved(ctx context.Context, limit int) (domain.Run, []domain.Ev
 	for rows.Next() {
 		var e domain.Event
 		var block int64
-		if err := rows.Scan(&r.ID, &r.Set, &e.Position, &e.At, &e.Type, &e.Stream, &e.Data, &e.Bytes, &block); err != nil {
+		if err := rows.Scan(&r.ID, &e.Position, &e.At, &e.Type, &e.Stream, &e.Data, &e.Bytes, &block); err != nil {
 			return r, nil, err
 		}
 		e.Block = block == 1
