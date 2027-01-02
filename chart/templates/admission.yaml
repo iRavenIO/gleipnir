@@ -1,0 +1,141 @@
+# The rule that holds the controller when it makes the namespaces of owners. Its rights let it write role bindings, and rights cannot say which
+# ones and where. The rule also keeps the mark of an owner's namespace, and the short life of an owner's token, against everybody. It fails closed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gleipnir-namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    # A test holds this list against the rights of the controller.
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [namespaces, namespaces/status, namespaces/finalize, serviceaccounts, serviceaccounts/token, resourcequotas, secrets, configmaps]
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings]
+      - apiGroups: [coordination.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [leases]
+      - apiGroups: [gleipnir.iraven.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: ["*/*"]
+  matchConditions:
+    - name: ours
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ .Values.account }}'
+        || request.resource.resource == 'namespaces'
+        || (request.resource.resource in ['secrets', 'serviceaccounts']
+          && has(request.namespace) && request.namespace.matches('^gl-[a-z2-7]{20}$'))
+  variables:
+    - name: controller
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ .Values.account }}'"
+    - name: kind
+      expression: "request.resource.resource"
+    - name: part
+      expression: "has(request.subResource) ? request.subResource : ''"
+    - name: name
+      expression: >-
+        has(request.name) && request.name != '' ? request.name
+        : (object != null && has(object.metadata) && has(object.metadata.name) ? object.metadata.name : '')
+    - name: subject
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    # The mark of a namespace before and after, with what it says. Empty: it has none.
+    - name: markBefore
+      expression: >-
+        oldObject != null && has(oldObject.metadata.labels) && 'gleipnir.iraven.io/managed' in oldObject.metadata.labels
+        ? 'is ' + oldObject.metadata.labels['gleipnir.iraven.io/managed'] : ''
+    - name: markAfter
+      expression: >-
+        object != null && has(object.metadata.labels) && 'gleipnir.iraven.io/managed' in object.metadata.labels
+        ? 'is ' + object.metadata.labels['gleipnir.iraven.io/managed'] : ''
+    # The object is in the namespace of an owner.
+    - name: owners
+      expression: >-
+        variables.kind != 'namespaces' && has(request.namespace) && request.namespace.matches('^gl-[a-z2-7]{20}$')
+        && namespaceObject != null && has(namespaceObject.metadata.labels)
+        && 'gleipnir.iraven.io/managed' in namespaceObject.metadata.labels
+        && namespaceObject.metadata.labels['gleipnir.iraven.io/managed'] == 'true'
+    - name: inBase
+      expression: "variables.kind == 'rolebindings' && request.namespace == '{{ .Values.base.namespace }}'"
+    # The way to the core of the base, for one owner: the binding has the name of the owner's namespace.
+    - name: wayToBase
+      expression: >-
+        variables.inBase
+        && variables.name.matches('^gl-[a-z2-7]{20}$')
+        && variables.subject.roleRef.kind == 'Role' && variables.subject.roleRef.name == '{{ .Values.base.clientRole }}'
+        && has(variables.subject.subjects) && variables.subject.subjects.size() == 1
+        && variables.subject.subjects[0].kind == 'ServiceAccount'
+        && variables.subject.subjects[0].name == 'owner'
+        && has(variables.subject.subjects[0].namespace) && variables.subject.subjects[0].namespace == variables.name
+  validations:
+    - expression: >-
+        variables.kind != 'namespaces' || request.operation == 'DELETE' || variables.markBefore == variables.markAfter
+        || (variables.controller && request.operation == 'CREATE' && variables.part == '')
+      message: Only the controller of Gleipnir marks a namespace as that of an owner, and only when it makes it.
+    - expression: >-
+        !variables.controller || variables.kind != 'namespaces' || (
+          request.operation in ['CREATE', 'DELETE'] && variables.part == ''
+          && variables.subject.metadata.name.matches('^gl-[a-z2-7]{20}$')
+          && (request.operation == 'DELETE' ? variables.markBefore : variables.markAfter) == 'is true')
+      message: The controller of Gleipnir makes and removes only the namespaces of owners.
+    - expression: >-
+        !variables.controller || variables.kind != 'namespaces' || request.operation != 'CREATE' || (
+          object.metadata.labels.all(k, k in ['gleipnir.iraven.io/managed', 'kubernetes.io/metadata.name'])
+          && (!has(object.metadata.annotations) || object.metadata.annotations.size() == 0))
+      message: The namespace of an owner has no other label and no annotation.
+    - expression: >-
+        !variables.controller || variables.kind == 'namespaces' || !has(request.namespace) || request.namespace == ''
+        || variables.owners || variables.inBase
+        || (request.namespace == '{{ .Release.Namespace }}' && (
+          (variables.kind == 'leases' && variables.name == 'gleipnir-controller')
+          || (variables.kind == 'secrets' && variables.name == 'gleipnir-member')
+          || (variables.kind == 'configmaps' && variables.name.startsWith('gleipnir-log'))
+          || request.resource.group == 'gleipnir.iraven.io'))
+      message: The controller of Gleipnir writes only into the namespaces of owners, and its few own things into its own.
+    - expression: >-
+        !variables.controller || variables.kind != 'rolebindings' || request.operation == 'DELETE' || (
+          request.operation == 'CREATE' && (variables.wayToBase || (
+            variables.owners
+            && object.roleRef.kind == 'ClusterRole'
+            && has(object.subjects) && object.subjects.size() == 1
+            && object.subjects[0].kind == 'ServiceAccount' && has(object.subjects[0].namespace)
+            && [object.roleRef.name, object.subjects[0].namespace, object.subjects[0].name] in [
+              ['gleipnir-owner', request.namespace, 'owner'],
+              ['gleipnir-owner-keys', '{{ .Values.base.namespace }}', '{{ .Values.base.operator }}'],
+              ['gleipnir-owner-token', '{{ .Release.Namespace }}', '{{ .Values.account }}']])))
+      message: The controller of Gleipnir binds only the roles of an owner, each to its one account.
+    - expression: >-
+        !variables.controller || variables.kind != 'rolebindings' || request.operation != 'DELETE'
+        || variables.owners || variables.wayToBase
+      message: The controller of Gleipnir removes only the bindings of owners.
+    - expression: >-
+        !variables.controller || variables.kind != 'serviceaccounts' || variables.part != '' || (
+          request.operation == 'CREATE' && variables.name == 'owner'
+          && (!has(object.imagePullSecrets) || object.imagePullSecrets.size() == 0)
+          && (!has(object.secrets) || object.secrets.size() == 0)
+          && has(object.automountServiceAccountToken) && !object.automountServiceAccountToken)
+      message: The controller of Gleipnir makes only the account of an owner, without a pull secret and without a mounted token.
+    - expression: >-
+        !variables.owners || variables.kind != 'serviceaccounts' || variables.part != 'token' || variables.name != 'owner' || (
+          has(object.spec.expirationSeconds) && object.spec.expirationSeconds <= 600
+          && (!has(object.spec.boundObjectRef) || object.spec.boundObjectRef == null))
+      message: A token of an owner holds for 600 seconds at most and is bound to nothing.
+    # A Secret of another type could ask the cluster for a token that never ends.
+    - expression: >-
+        !variables.owners || variables.kind != 'secrets' || request.operation == 'DELETE' || (has(object.type) && object.type == 'Opaque')
+      message: A Secret in the namespace of an owner has the type Opaque.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gleipnir-namespaces
+spec:
+  policyName: gleipnir-namespaces
+  validationActions: [Deny]

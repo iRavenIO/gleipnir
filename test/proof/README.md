@@ -8,7 +8,7 @@ object of the kind `Run` into pods. Of Gleipnir, the work of the controller runs
 |---|---|
 | `base.commit` | The commit of Aviary that everything is built from. Another base is a change of this one line |
 | `kind.yaml` | The three nodes |
-| `controller/` | The tests of the controller's work and of the walls between owners |
+| `controller/` | The tests of the controller's work, of the walls between owners, and of each refusal of the rule in [`chart`](../../chart) |
 | `proof.sh` | Builds the images, installs the chart of Aviary and runs the tests |
 
 It needs an arm64 machine with Docker, Go, git, kubectl, helm, jq, python3 and kind 0.24 or newer. It takes about twelve minutes on the

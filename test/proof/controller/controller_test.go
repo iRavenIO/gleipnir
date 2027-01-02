@@ -1,6 +1,6 @@
 //go:build proof
 
-// Package controller tries the controller's work on the cluster of test/proof, with the rights of the chart.
+// Package controller tries the controller's work on the cluster of test/proof, with the rights and the rule of the chart.
 package controller
 
 import (

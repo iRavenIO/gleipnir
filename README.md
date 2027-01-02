@@ -220,7 +220,7 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 **The controller.** `gleipnir controller` runs in the cluster, best in two copies. A Lease lets one of them work. It calls the installation, and nobody calls it. It needs these things in its own namespace:
 
 - the kinds of [`chart/crds`](chart/crds), an empty Secret `gleipnir-member`, and a `Member` with the name `gleipnir`
-- the rights of [`chart`](chart). Its README says what each owner of runs gets in a cluster, and what that does not protect from
+- the rights and the rule of [`chart`](chart). Its README says what each owner of runs gets in a cluster, and what that does not protect from
 
 | Variable | What it is |
 |---|---|

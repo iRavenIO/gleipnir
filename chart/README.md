@@ -1,6 +1,6 @@
 # The chart of Gleipnir for a cluster
 
-It holds the rights of the controller and the roles of the owners of runs. It does not start
+It holds the rights of the controller, the roles of the owners of runs, and the rule that keeps the controller inside them. It does not start
 the controller yet: [the README of Gleipnir](../README.md) says what the controller needs.
 
 ```bash
@@ -21,10 +21,20 @@ An owner is a user, or the client of a key that acts for nobody. At the first ru
 The controller then acts as this account, with a token that holds for ten minutes and stays in memory. An ended run stays in the cluster for
 one hour.
 
+## What the rule refuses
+
+`gleipnir-namespaces` is a `ValidatingAdmissionPolicy`. The controller may write role bindings, and with its rights alone it could give itself
+more. The rule lets it write only the four bindings that an owner needs, only in the namespaces of owners, and in its own namespace only its
+few own objects. For everybody the rule refuses:
+
+- to set, change or remove the label `gleipnir.iraven.io/managed`
+- a token of an owner that holds longer than 600 seconds
+- a Secret in an owner's namespace that is not of the type `Opaque`
+
 ## What this does not do
 
 - An administrator of the cluster reads everything there, and so does every account with rights on Secrets, tokens or role bindings for the
-  whole cluster.
+  whole cluster. An administrator can also remove the rule.
 - Two owners at the level `normal` on one node share its kernel. A namespace is no wall between their boxes.
 - Who steals the controller's credential can ask for a token of any owner, one at a time, start runs as that owner, reach that owner's runs and
   read the Secret of a key of a live run. The audit log shows the request for each token under the controller's account, and its use under that
