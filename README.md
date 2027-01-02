@@ -130,6 +130,7 @@ After `gleipnir members administrators` the command prints a `checkpoint`; `glei
 1. The leader takes runs in (`take`) and writes them into the log of the clusters. Owners take turns. A run whose folder has not come waits, and so does one that names a place that is `gone`.
 2. The leader tells which member has a run (`placed`). The round and the position of that entry in the log are the number of the placement, for example `2.17`.
 3. That member fetches what the run needs, makes the run within ten minutes, and says so (`started`). Until then it can fetch again.
+4. It tells each state of the run and its end (`state`). The answer says when to stop the run, and why. A stop is done only when the member has told the end.
 
 - Only a member with a vote leads. A round that is not the newest, or a term lower than the highest one seen, is refused. A term may be at most 10 above the last one, and one more for every 5 seconds since the last leader called.
 - When a number comes for a second run, the log has lost entries. Then nothing is placed until an administrator runs `gleipnir members round`.

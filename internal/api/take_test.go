@@ -732,3 +732,115 @@ func TestRestored(t *testing.T) {
 		})
 	}
 }
+
+// tell reports a state and gives the code of an error and the cause to stop for.
+func (m *controller) tell(run string, position int64, state, cause string, exit ...int) (code, stop string) {
+	m.c.t.Helper()
+	body := map[string]any{"state": state}
+	if cause != "" {
+		body["cause"] = cause
+	}
+	if len(exit) > 0 {
+		body["exit_status"] = exit[0]
+	}
+	var out struct{ Stop string }
+	code = m.ask("POST", fmt.Sprintf("runs/%s/%d.%d/state", run, m.round, position), body, &out)
+	return code, out.Stop
+}
+
+func TestReport(t *testing.T) {
+	c := openClusters(t)
+	c.server.Twice(true)
+	me := c.person()
+	m, _ := c.controller(true)
+	made := c.ask(me, 4, hi)
+	_, code := m.take(4)
+	require.Empty(t, code)
+	code, _ = m.tell(made[0], 1, "running", "")
+	require.Equal(t, "not_placed", code)
+	for i, id := range made {
+		require.Empty(t, m.place(id, int64(i+1)))
+	}
+	told := func(run string, position int64, state, cause string, exit ...int) string {
+		t.Helper()
+		code, stop := m.tell(run, position, state, cause, exit...)
+		require.Empty(t, code)
+		return stop
+	}
+
+	// A call that is late or sent twice changes nothing, and what was skipped is passed.
+	require.Empty(t, told(made[0], 1, "preparing", ""))
+	require.Empty(t, told(made[0], 1, "running", ""))
+	require.Empty(t, told(made[0], 1, "starting", ""))
+	require.Empty(t, told(made[0], 1, "completed", "The command ended with the status 0.", 0))
+	require.Empty(t, told(made[0], 1, "interrupted", "Too late."))
+	require.Equal(t, []string{"queued", "preparing", "starting", "running", "ending", "completed"}, c.states(made[0]))
+	state, cause := c.state(made[0])
+	require.Equal(t, "completed", state)
+	require.Equal(t, "The command ended with the status 0.", cause)
+
+	// The first word may be the end: of a command that ran, and of a run that was never made.
+	told(made[1], 2, "failed", "The command ended with the status 3.", 3)
+	require.Equal(t, []string{"queued", "preparing", "starting", "running", "ending", "failed"}, c.states(made[1]))
+	var exit int64
+	require.NoError(t, c.store.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT exit_status FROM gleipnir_runs WHERE id = ?", Args: []any{made[1]}}, &exit))
+	require.EqualValues(t, 3, exit)
+	told(made[2], 3, "failed", "level_unavailable")
+	require.Equal(t, []string{"queued", "preparing", "failed"}, c.states(made[2]))
+
+	// The owner stops one. It is the member that ends it.
+	told(made[3], 4, "running", "")
+	_, _ = c.call(me, "POST", runs+"/"+made[3]+"/stop", "", "")
+	require.Equal(t, domain.StoppedCause, told(made[3], 4, "running", ""))
+	state, _ = c.state(made[3])
+	require.Equal(t, "running", state)
+	require.Empty(t, told(made[3], 4, "interrupted", domain.StoppedCause))
+	state, _ = c.state(made[3])
+	require.Equal(t, "interrupted", state)
+}
+
+func TestReport_Refused(t *testing.T) {
+	c := openClusters(t)
+	me := c.person()
+	m, _ := c.controller(true)
+	id := c.ask(me, 1, hi)[0]
+	_, _ = m.take(1)
+	require.Empty(t, m.place(id, 1))
+	for name, say := range map[string]func() (string, string){
+		"no end without a cause":     func() (string, string) { return m.tell(id, 1, "failed", "") },
+		"no cause without an end":    func() (string, string) { return m.tell(id, 1, "running", "why") },
+		"a line break":               func() (string, string) { return m.tell(id, 1, "failed", "a\nb") },
+		"too long":                   func() (string, string) { return m.tell(id, 1, "failed", strings.Repeat("a", 2049)) },
+		"completed with a status":    func() (string, string) { return m.tell(id, 1, "completed", "why", 1) },
+		"completed without one":      func() (string, string) { return m.tell(id, 1, "completed", "why") },
+		"interrupted with a status":  func() (string, string) { return m.tell(id, 1, "interrupted", "why", 1) },
+		"a status that no shell has": func() (string, string) { return m.tell(id, 1, "failed", "why", 256) },
+		"back to the queue":          func() (string, string) { return m.tell(id, 1, "queued", "") },
+	} {
+		code, _ := say()
+		require.Equal(t, "invalid_request", code, name)
+	}
+	code, _ := m.tell(id, 2, "running", "")
+	require.Equal(t, "not_placed", code, "another number")
+	require.Equal(t, []string{"queued", "preparing"}, c.states(id))
+}
+
+// A run goes on when a new round begins, and its end is taken under the old number.
+func TestReport_AfterANewRound(t *testing.T) {
+	c := openClusters(t)
+	me := c.person()
+	m, e := c.controller(true)
+	id := c.ask(me, 1, hi)[0]
+	_, _ = m.take(1)
+	require.Empty(t, m.place(id, 1))
+	c.change(e.ID, members.Change{NewRound: true})
+	code, _ := m.tell(id, 1, "interrupted", "The machine is gone.")
+	require.Empty(t, code)
+	state, _ := c.state(id)
+	require.Equal(t, "interrupted", state)
+
+	other, _ := c.controller(true, e)
+	other.round = m.round
+	code, _ = other.tell(id, 1, "running", "")
+	require.Equal(t, "not_placed", code, "it is not the run of this member")
+}

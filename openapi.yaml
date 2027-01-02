@@ -390,6 +390,41 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Nothing" }
         "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/runs/{id}/{number}/state:
+    post:
+      operationId: reportRunState
+      summary: For the member that has the run, tell its state, and learn whether to stop it
+      description: >-
+        A run passes through all states up to the one that is told. A state behind that of the run changes nothing, and the first end
+        stands, so a repeat is safe. The number may be of an older round, since runs go on when a new one begins. Call it at each change and
+        every 20 seconds.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state]
+              additionalProperties: false
+              properties:
+                state: { type: string, enum: [preparing, starting, running, completed, failed, interrupted] }
+                cause: { type: string, maxLength: 2048, description: "why the run ended; for an end only, and needed there" }
+                exit_status: { type: integer, minimum: 0, maximum: 255, description: "that of the command if it ended by itself; 0 for completed" }
+      responses:
+        "200":
+          description: kept
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  stop: { type: string, description: the cause for which the member is to end the run; missing while it may go on }
+        "default": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     Id: { name: id, in: path, required: true, schema: { type: string } }
