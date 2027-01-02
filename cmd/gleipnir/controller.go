@@ -93,7 +93,6 @@ func (s *speaker) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer sessions.Close()
 	pin := []string{sessions.Pin}
 	joining := controller.Joining{Version: version.Release, CoreKeys: pin, Word: func() (string, error) {
 		b, err := os.ReadFile(s.env("GLEIPNIR_JOIN_WORD_FILE"))
@@ -106,7 +105,7 @@ func (s *speaker) run(ctx context.Context) error {
 	return lease.Run(ctx, func(ctx context.Context) error {
 		bulk := *s.web
 		bulk.Timeout = 15 * time.Minute
-		files := &controller.Files{Owners: all, API: &controller.Installation{Address: at, HTTP: &bulk}, Base: sessions.Of,
+		files := &controller.Files{Owners: all, API: &controller.Installation{Address: at, HTTP: &bulk}, Base: sessions.Open,
 			Dir: s.env("GLEIPNIR_FILES_DIR"), Pause: 5 * time.Second}
 		if err := files.Start(ctx); err != nil {
 			return fmt.Errorf("GLEIPNIR_FILES_DIR: %w", err)

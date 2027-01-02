@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/iRavenIO/aviary/go/client"
 	"github.com/iRavenIO/gleipnir/internal/controller/owners"
@@ -15,12 +14,12 @@ import (
 // relayPath is the way to the core of the base through the API server.
 const relayPath = "/api/v1/namespaces/aviary-system/services/relay:session/proxy"
 
-// Session is the connection of one owner with the core of the base. Its key is new with each process and never leaves it.
+// Session is the way of one run to the core of the base. Its key is new with each session and never leaves the process.
 type Session struct {
 	*client.Client
 }
 
-// Sessions are those of all owners on this cluster. Each goes through the relay as the account of its owner, so the cluster and the base
+// Sessions opens those of all runs on this cluster. Each goes through the relay as the account of its owner, so the cluster and the base
 // refuse a call for the run of somebody else.
 type Sessions struct {
 	Owners *owners.Owners
@@ -29,13 +28,6 @@ type Sessions struct {
 
 	identity    []byte
 	fingerprint string
-	mu          sync.Mutex
-	open        map[string]session
-}
-
-type session struct {
-	*Session
-	public string
 }
 
 // OpenSessions takes what the core shows of itself, which a person brought here, and trusts no other core. The fingerprint that the cluster
@@ -49,45 +41,26 @@ func OpenSessions(ctx context.Context, o *owners.Owners, identity []byte) (*Sess
 	if !found {
 		return nil, errors.New("the base of this cluster shows no fingerprint of its core")
 	}
-	s := &Sessions{Owners: o, Pin: pin, identity: identity, fingerprint: p.Status.Fingerprint, open: map[string]session{}}
+	s := &Sessions{Owners: o, Pin: pin, identity: identity, fingerprint: p.Status.Fingerprint}
 	// A wrong file shows itself now and not with the first run. Nothing is sent here.
-	if _, err := s.begin(o.Kube, ""); err != nil {
+	if _, _, err := s.begin(o.Kube, ""); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-// Of gives the session of the owner of a namespace, and its public key. The token of the owner is asked for with each connection, so a
-// session may last longer than a token.
-func (s *Sessions) Of(space string) (Base, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if is, ok := s.open[space]; ok {
-		return is.Session, is.public, nil
-	}
-	is, err := s.begin(s.Owners.As(space), owners.User(space))
-	if err != nil {
-		return nil, "", err
-	}
-	s.open[space] = is
-	return is.Session, is.public, nil
-}
-
-// Close ends all sessions.
-func (s *Sessions) Close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, is := range s.open {
-		is.Close()
-	}
-	clear(s.open)
+// Open gives a session for the owner of a namespace, and its public key. A session has only a few connections, and a run that is followed
+// holds one of them for as long as it runs. So each run has its own, and no run waits for the end of another. The token of the owner is
+// asked for with each connection, so a session may last longer than a token.
+func (s *Sessions) Open(space string) (Base, string, error) {
+	return s.begin(s.Owners.As(space), owners.User(space))
 }
 
 // begin makes a session for the account that the API server knows by name. A credential is sealed only to a run that this account made.
-func (s *Sessions) begin(k *kube.Client, name string) (session, error) {
+func (s *Sessions) begin(k *kube.Client, name string) (Base, string, error) {
 	key, public, err := client.NewKey()
 	if err != nil {
-		return session{}, err
+		return nil, "", err
 	}
 	const keyFile, identityFile, caFile, tokenFile = "key", "identity", "ca", "token"
 	place := client.Place{KeyFile: keyFile, IdentityFile: identityFile, Fingerprint: s.fingerprint, Relay: k.Server + relayPath, CreatedBy: name}
@@ -107,9 +80,9 @@ func (s *Sessions) begin(k *kube.Client, name string) (session, error) {
 		return []byte(token), err
 	})
 	if err != nil {
-		return session{}, fmt.Errorf("the core of the base cannot be trusted: %w", err)
+		return nil, "", fmt.Errorf("the core of the base cannot be trusted: %w", err)
 	}
-	return session{&Session{Client: c}, public}, nil
+	return &Session{Client: c}, public, nil
 }
 
 // Program is part of Base.
