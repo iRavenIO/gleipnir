@@ -1,0 +1,40 @@
+# The command in two copies. controller_test.go makes the Secret installation, with the word and the certificate of its own installation.
+apiVersion: v1
+kind: Secret
+metadata: {name: gleipnir-member, namespace: gleipnir}
+---
+apiVersion: gleipnir.iraven.io/v1alpha1
+kind: Member
+metadata: {name: gleipnir, namespace: gleipnir}
+spec: {drain: false}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gleipnir-controller, namespace: gleipnir}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: gleipnir-controller}}
+  template:
+    metadata: {labels: {app: gleipnir-controller}}
+    spec:
+      serviceAccountName: controller
+      terminationGracePeriodSeconds: 10
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: controller
+          image: IMAGE
+          args: [controller]
+          env:
+            - {name: GLEIPNIR_URL, value: "URL"}
+            - {name: GLEIPNIR_JOIN_WORD_FILE, value: /installation/word}
+            - {name: GLEIPNIR_CORE_KEYS, value: "proof-key-of-the-core-of-this-cluster"}
+            - {name: GLEIPNIR_RUNS_NAMESPACE, value: owners}
+            - {name: GLEIPNIR_ROOM, value: "6"}
+            - {name: GLEIPNIR_ACCOUNT, value: controller}
+            - {name: SSL_CERT_FILE, value: /installation/certificate}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: installation, mountPath: /installation, readOnly: true}]
+      volumes:
+        - name: installation
+          secret: {secretName: installation}
