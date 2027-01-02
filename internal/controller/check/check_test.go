@@ -296,6 +296,9 @@ func TestCheck_EachThingThatIsMissing(t *testing.T) {
 		"a right too many": {func(w *world) {
 			w.more = []right{{Verbs: []string{"get"}, Groups: []string{""}, Resources: []string{"secrets"}}}
 		}, "rights of the controller", place.OK, false, "more than it needs: secrets (get)"},
+		"certificates for all": {func(w *world) {
+			w.more = []right{{Verbs: []string{"get", "list", "watch", "delete"}, Groups: []string{"certificates.k8s.io"}, Resources: []string{"clustertrustbundles"}}}
+		}, "rights of the controller", place.OK, false, "more than it needs: certificates.k8s.io/clustertrustbundles (delete)"},
 		"every right": {func(w *world) {
 			w.more = []right{{Verbs: []string{"*"}, Groups: []string{"*"}, Resources: []string{"*"}}}
 		}, "rights of the controller", place.OK, false, "*/* (*)"},
