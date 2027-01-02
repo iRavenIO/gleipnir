@@ -207,7 +207,9 @@ func compare(has []right, all map[string]string) (lacks, beyond []string) {
 					w := wanted{group, resource, name}
 					var more []string
 					for _, verb := range r.Verbs {
-						if !allowed(w, verb) {
+						// Kubernetes lets every service account read the certificates that it publishes for all.
+						published := group == "certificates.k8s.io" && resource == "clustertrustbundles" && slices.Contains([]string{"get", "list", "watch"}, verb)
+						if !published && !allowed(w, verb) {
 							more = append(more, verb)
 						}
 					}
