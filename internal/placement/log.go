@@ -37,12 +37,29 @@ type Stores interface {
 	Round() uint64
 	Reset(round uint64, carry []byte) error
 	Carried() []byte
+	// Sweep deletes what a process that died has left behind.
+	Sweep(ctx context.Context) error
 	// Lost is closed when another process keeps the log.
 	Lost() <-chan struct{}
 	Close()
 }
 
 var _ Stores = (*raftstore.Store)(nil)
+
+const (
+	// A snapshot is taken when this many entries stand behind the last one. The library looks for it once or twice in lookEvery.
+	snapshotAfter = 1000
+	lookEvery     = 10 * time.Second
+	// trailing is how many entries stay before a snapshot, for a member that is a little behind.
+	trailing   = 256
+	sweepEvery = 15 * time.Minute
+)
+
+// config is what tests change.
+type config struct {
+	*raft.Config
+	sweepEvery time.Duration
+}
 
 // Log is the log of placements at one member.
 type Log struct {
@@ -61,23 +78,27 @@ type Log struct {
 // Open starts the log for a round. It closes one of an older round, whose last count goes over into the new one. The stores belong to the log
 // from here on, also after an error.
 func Open(stores Stores, member string, round uint64) (*Log, error) {
-	return open(stores, member, round, func(*raft.Config) {})
+	return open(stores, member, round, func(*config) {})
 }
 
-func open(stores Stores, member string, round uint64, change func(*raft.Config)) (*Log, error) {
+func open(stores Stores, member string, round uint64, change func(*config)) (*Log, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	l := &Log{stores: stores, round: round, machine: newMachine(), applied: make(chan Applied), ctx: ctx, stop: stop}
-	if err := l.start(member, change); err != nil {
+	c := config{raft.DefaultConfig(), sweepEvery}
+	c.SnapshotThreshold, c.SnapshotInterval, c.TrailingLogs = snapshotAfter, lookEvery, trailing
+	change(&c)
+	if err := l.start(member, c.Config); err != nil {
 		l.Close()
 		return nil, err
 	}
 	l.done.Go(l.pass)
 	l.done.Go(l.lead)
 	l.done.Go(l.watch)
+	l.done.Go(func() { l.sweep(c.sweepEvery) })
 	return l, nil
 }
 
-func (l *Log) start(member string, change func(*raft.Config)) error {
+func (l *Log) start(member string, c *raft.Config) error {
 	if l.stores.Round() < l.round {
 		seen, err := lastSeen(l.stores)
 		if err != nil {
@@ -90,9 +111,7 @@ func (l *Log) start(member string, change func(*raft.Config)) error {
 	if l.stores.Round() != l.round {
 		return raftstore.ErrRound
 	}
-	c := raft.DefaultConfig()
 	c.LocalID, c.Logger = raft.ServerID(member), hclog.NewNullLogger()
-	change(c)
 	// The address is in the log too, so it is made from the name of the member and never changes.
 	address, way := raft.NewInmemTransport(raft.ServerAddress(member))
 	last, err := l.stores.LastIndex()
@@ -240,6 +259,24 @@ func (l *Log) watch() {
 		logx.Event(l.ctx, "placement.lost")
 		_ = l.raft.Shutdown()
 	case <-l.ctx.Done():
+	}
+}
+
+// sweep deletes from time to time what a process before this one left behind, such as the pieces of a snapshot that it did not end.
+func (l *Log) sweep(every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-l.stores.Lost():
+			return
+		case <-l.ctx.Done():
+			return
+		}
+		if err := l.stores.Sweep(l.ctx); err != nil && l.ctx.Err() == nil {
+			logx.Event(l.ctx, "placement.not_swept")
+		}
 	}
 }
 

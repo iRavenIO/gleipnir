@@ -150,7 +150,7 @@ func (s *Store) DeleteRange(from, to uint64) error {
 func (s *Store) readEntries(spans []span) ([]raft.Log, error) {
 	found, errs := make([][]raft.Log, len(spans)), make([]error, len(spans))
 	var wait sync.WaitGroup
-	free := make(chan struct{}, readAt)
+	free := make(chan struct{}, atOnce)
 	for i, e := range spans {
 		free <- struct{}{}
 		wait.Go(func() {

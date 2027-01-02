@@ -227,6 +227,50 @@ func TestSnapshotStore_ManyAtOnePosition(t *testing.T) {
 	require.Len(t, server.Names(), 3)
 }
 
+// What the library asks of its own stores for snapshots, asked of one of them and of ours.
+func TestSnapshotStore_AsTheLibraryTestsIts(t *testing.T) {
+	files, err := raft.NewFileSnapshotStore(t.TempDir(), snapshots, io.Discard)
+	require.NoError(t, err)
+	server := kubetest.New(t, testkit.Clock(began))
+	_, way := raft.NewInmemTransport("a")
+	for name, s := range map[string]raft.SnapshotStore{"of the library": files, "ours": opened(t, server, server.Pod(), 1)} {
+		t.Run(name, func(t *testing.T) {
+			k, err := s.Create(1, 10, 3, raft.Configuration{}, 0, way)
+			require.NoError(t, err)
+			all, err := s.List()
+			require.NoError(t, err)
+			require.Empty(t, all, "one that is not closed is not named")
+			require.NoError(t, k.Cancel())
+			all, err = s.List()
+			require.NoError(t, err)
+			require.Empty(t, all)
+
+			for _, at := range [][2]uint64{{130350, 5}, {204917, 36}, {204918, 36}} {
+				k, err := s.Create(1, at[0], at[1], raft.Configuration{}, 0, way)
+				require.NoError(t, err)
+				_, err = fmt.Fprint(k, at)
+				require.NoError(t, err)
+				require.NoError(t, k.Close())
+			}
+			all, err = s.List()
+			require.NoError(t, err)
+			require.Len(t, all, 2, "the two newest stay")
+			require.Equal(t, [2]uint64{204918, 204917}, [2]uint64{all[0].Index, all[1].Index})
+
+			_, one, err := s.Open(all[0].ID)
+			require.NoError(t, err)
+			_, two, err := s.Open(all[0].ID)
+			require.NoError(t, err)
+			for _, r := range []io.ReadCloser{one, two} {
+				b, err := io.ReadAll(r)
+				require.NoError(t, err)
+				require.Equal(t, "[204918 36]", string(b), "each reader begins at the start")
+				require.NoError(t, r.Close())
+			}
+		})
+	}
+}
+
 func TestStoreLogs_ManyObjects(t *testing.T) {
 	server := kubetest.New(t, testkit.Clock(began))
 	p := server.Pod()

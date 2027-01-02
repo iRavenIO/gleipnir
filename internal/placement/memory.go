@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"context"
 	"sync"
 
 	"github.com/hashicorp/raft"
@@ -45,5 +46,8 @@ func (m *memory) Reset(round uint64, carry []byte) error {
 }
 
 func (m *memory) Lost() <-chan struct{} { return m.lost }
+
+// Sweep has nothing to do: nothing is left behind here.
+func (m *memory) Sweep(context.Context) error { return nil }
 
 func (m *memory) Close() {}

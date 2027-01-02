@@ -59,7 +59,8 @@ const (
 	// partBytes is how much one object holds. The API server takes 1 MiB.
 	partBytes = 512 << 10
 	mostBytes = 1000 << 10
-	readAt    = 16
+	// atOnce is how many objects are read or deleted at a time.
+	atOnce = 16
 
 	// Patience is how long a write is tried again before this process gives up its turn.
 	Patience = 10 * time.Second
@@ -387,18 +388,27 @@ func (s *Store) release(was, next head) {
 	}
 	named := map[part]bool{}
 	next.named(named)
-	for p := range s.loose {
-		if named[p] {
-			delete(s.loose, p)
-			continue
+	maps.DeleteFunc(s.loose, func(p part, _ bool) bool { return named[p] })
+	// A snapshot lets a thousand of them go, and no entry is written meanwhile.
+	for some := range slices.Chunk(slices.Collect(maps.Keys(s.loose)), atOnce) {
+		errs := make([]error, len(some))
+		var wait sync.WaitGroup
+		for i, p := range some {
+			wait.Go(func() {
+				ctx, cancel := context.WithTimeout(s.ctx, oneTry)
+				defer cancel()
+				errs[i] = s.objects.Delete(ctx, p.name())
+			})
 		}
-		ctx, cancel := context.WithTimeout(s.ctx, oneTry)
-		err := s.objects.Delete(ctx, p.name())
-		cancel()
-		if err != nil {
+		wait.Wait()
+		for i, p := range some {
+			if errs[i] == nil {
+				delete(s.loose, p)
+			}
+		}
+		if errors.Join(errs...) != nil {
 			return
 		}
-		delete(s.loose, p)
 	}
 }
 
