@@ -63,6 +63,8 @@ type Base interface {
 	Wrote(ctx context.Context, id string) (bytes [2]int64, known bool, err error)
 	// Began reads in the log of a run that ended whether its program was ever started.
 	Began(ctx context.Context, id string) (bool, error)
+	// Close lets go of the connections. Nothing is asked afterwards.
+	Close()
 }
 
 // Files is the Carrier of a cluster. What it holds is gone with the process: the next one fetches and sends again, and both ends
@@ -71,7 +73,7 @@ type Files struct {
 	Owners *owners.Owners
 	// API is for bodies that take longer than other calls.
 	API *Installation
-	// Base gives the session of the owner of a namespace with the base, and the public key of that session.
+	// Base opens a session with the base for a run of the owner of a namespace, and gives the public key of that session.
 	Base func(space string) (Base, string, error)
 	// Dir has room for the folders and results on their way, and for nothing else.
 	Dir string
@@ -114,8 +116,10 @@ type carried struct {
 	saying *saying
 	// over says that the run of the base has ended.
 	over bool
-	// opened is when the run was opened for the key last.
+	// base is the session of this run, and key its public key. opened is when the run was opened for the key last.
 	mu     sync.Mutex
+	base   Base
+	key    string
 	opened time.Time
 }
 
@@ -331,21 +335,25 @@ func (f *Files) Result(a Assignment, uid, id string) (string, bool) {
 	return f.runs[a.Spec.Run].lost, true
 }
 
-// open lets the key of the owner's session use the run, if it does not yet, and calls the base as the owner. The core learns of a new access a few seconds
+// open lets the key of the run's session use the run, if it does not yet, and calls the base as the owner. The core learns of a new access a few seconds
 // later, and says until then that there is no such run.
 func (f *Files) open(ctx context.Context, c *carried, a Assignment, uid string, call func(Base) error) error {
 	space := a.Meta.Namespace
-	base, key, err := f.Base(space)
-	if err != nil {
-		return fromBase{err}
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.base == nil {
+		base, key, err := f.Base(space)
+		if err != nil {
+			return fromBase{err}
+		}
+		c.base, c.key = base, key
+		context.AfterFunc(c.life, base.Close)
+	}
 	if time.Since(c.opened) >= renewAfter {
 		mark := rand.Text()[:10]
 		err := f.Owners.As(space).CreateKind(ctx, accesses, space, map[string]any{"apiVersion": baseGroup + "/v1alpha1", "kind": "RunAccess",
 			"metadata": kube.Meta{Name: a.Meta.Name + "-" + strings.ToLower(mark), Namespace: space},
-			"spec": map[string]any{"createdBy": owners.User(space), "run": map[string]string{"name": a.Meta.Name, "uid": uid}, "publicKey": key, "role": "use",
+			"spec": map[string]any{"createdBy": owners.User(space), "run": map[string]string{"name": a.Meta.Name, "uid": uid}, "publicKey": c.key, "role": "use",
 				"validMinutes": accessMinutes}}, nil)
 		if err != nil {
 			return fromBase{err}
@@ -353,7 +361,7 @@ func (f *Files) open(ctx context.Context, c *carried, a Assignment, uid string, 
 		c.opened = time.Now()
 	}
 	for late := time.Now().Add(knownWithin); ; {
-		err := call(base)
+		err := call(c.base)
 		var said *client.Error
 		if err == nil {
 			return nil

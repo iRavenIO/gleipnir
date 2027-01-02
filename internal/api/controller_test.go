@@ -91,7 +91,7 @@ func (c *cluster) start() {
 		Work:   &ctl.Work{Kube: all.Kube, Owners: all, Clock: c.clock},
 		Stores: func(context.Context, uint64) (placement.Stores, error) { return c.stores, nil }}
 	if c.core != nil {
-		f := &ctl.Files{Owners: all, API: api, Base: func(space string) (ctl.Base, string, error) { return c.core, "key of " + space, nil }, Dir: c.t.TempDir(), Pause: time.Millisecond}
+		f := &ctl.Files{Owners: all, API: api, Base: func(space string) (ctl.Base, string, error) { return c.core.line(), "key of " + space, nil }, Dir: c.t.TempDir(), Pause: time.Millisecond}
 		ctx, stop := context.WithCancel(c.t.Context())
 		if c.core.stop != nil {
 			c.core.stop() // the process before

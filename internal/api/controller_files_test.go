@@ -43,6 +43,35 @@ type core struct {
 	secrets map[string]string
 	asked   []client.Secret
 	sealed  string
+	// follows is how many logs are followed now, and closed how many sessions have ended.
+	follows, closed int
+}
+
+// line is one session with the core. It has two connections, as many as there is room for runs. The client of the base has four.
+type line struct {
+	*core
+	connections chan struct{}
+}
+
+func (c *core) line() *line { return &line{c, make(chan struct{}, 2)} }
+
+func (l *line) Close() { l.set(func() { l.closed++ }) }
+
+func (l *line) Events(ctx context.Context, id string, after int64, take func(client.Event) error) error {
+	l.connections <- struct{}{}
+	l.set(func() { l.follows++ })
+	defer func() { l.set(func() { l.follows-- }); <-l.connections }()
+	return l.core.Events(ctx, id, after, take)
+}
+
+func (l *line) Stop(ctx context.Context, id string) (client.Run, error) {
+	select {
+	case l.connections <- struct{}{}:
+	case <-ctx.Done():
+		return client.Run{}, ctx.Err()
+	}
+	defer func() { <-l.connections }()
+	return l.core.Stop(ctx, id)
 }
 
 func (c *core) SendSecrets(_ context.Context, to client.Run, secrets []client.Secret, values map[string][]byte) error {
@@ -328,6 +357,34 @@ func TestController_AStopKeepsTheResult(t *testing.T) {
 	require.Equal(t, 1, c.core.stopped)
 }
 
+// A run that is followed holds a connection. The runs of one owner do not wait for each other's.
+func TestController_AStopOfManyRuns(t *testing.T) {
+	c, me := openCarrier(t)
+	c.core.parts["patch"], c.core.open = []byte("patch"), true
+	ids := c.ask(me, 2, long)
+	for _, id := range ids {
+		c.until("the run is made", func() bool { return c.base(id) != nil })
+		c.says(id, fields{"state": "running"})
+	}
+	seen := func(n *int, want int) func() bool {
+		return func() (ok bool) { c.core.set(func() { ok = *n == want }); return ok }
+	}
+	c.until("all are followed", seen(&c.core.follows, 2))
+	for _, id := range ids {
+		status, out := c.call(me, "POST", runs+"/"+id+"/stop", "", "")
+		require.Less(t, status, 300, out)
+	}
+	c.until("the base is asked for each", seen(&c.core.stopped, 2))
+	c.core.set(func() { c.core.open = false })
+	for _, id := range ids {
+		o := c.base(id)["status"].(fields)
+		o["state"], o["end"] = "interrupted", fields{"reason": "stopped"}
+		c.says(id, o)
+		c.until("the end", c.in(id, "interrupted"))
+	}
+	c.until("no session stays", seen(&c.core.closed, 2))
+}
+
 func TestController_AFolderWithAnotherDigest(t *testing.T) {
 	c, me := openCarrier(t)
 	id := c.ask(me, 1, fmt.Sprintf(`{"kind":"command","image":"standard","command":["true"],"inputs":{"workspace":{"bytes":2,"sha256":"%x"}}}`, sha256.Sum256([]byte("ab"))))[0]
@@ -341,4 +398,4 @@ func TestController_AFolderWithAnotherDigest(t *testing.T) {
 	require.Nil(t, c.base(id))
 }
 
-var _ ctl.Base = (*core)(nil)
+var _ ctl.Base = (*line)(nil)
