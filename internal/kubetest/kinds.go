@@ -76,7 +76,7 @@ func (s *Server) kinds(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" && s.objects[path] == nil && plural(path) {
 		items := []object{}
 		for _, n := range s.names() {
-			if strings.HasPrefix(n, path+"/") {
+			if strings.HasPrefix(n, path+"/") || inAll(n, path) {
 				items = append(items, s.objects[n])
 			}
 		}
@@ -134,6 +134,14 @@ func (s *Server) kinds(w http.ResponseWriter, r *http.Request) {
 func plural(path string) bool {
 	parts := strings.Split(strings.Replace(path, "/api/", "/apis/core/", 1), "/")
 	return len(parts) == 5 || len(parts) == 7 && parts[4] == "namespaces"
+}
+
+// inAll tells whether an object in a namespace is one of those that the path of a kind without a namespace names.
+func inAll(name, path string) bool {
+	version, kind := path[:strings.LastIndex(path, "/")], path[strings.LastIndex(path, "/")+1:]
+	rest, ok := strings.CutPrefix(name, version+"/namespaces/")
+	parts := strings.Split(rest, "/")
+	return ok && len(parts) == 3 && parts[1] == kind
 }
 
 func merge(into, change object) {

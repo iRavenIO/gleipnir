@@ -179,19 +179,18 @@ back created 'del(.status, .metadata.finalizers)' 2
 say "The work of the controller, from an assignment to a run"
 kubectl create namespace gleipnir
 kubectl -n gleipnir create configmap core-identity --from-file=identity="$work/identity"
-kubectl create namespace owners
 kubectl create namespace measure
-kubectl -n measure create rolebinding measure --clusterrole=edit --serviceaccount=gleipnir:controller
-kubectl apply -f ../../chart/crds -f controller/rights.yaml
-kubectl wait --for=condition=Established crd/assignments.gleipnir.iraven.io crd/members.gleipnir.iraven.io --timeout=60s
+kubectl -n measure create serviceaccount measure
+kubectl -n measure create rolebinding measure --clusterrole=edit --serviceaccount=measure:measure
+helm install gleipnir ../../chart -n gleipnir --wait
 docker buildx build -q --load --provenance=false --platform linux/arm64 -t "$address/gleipnir:proof" ../.. >/dev/null
 docker push -q "$address/gleipnir:proof" >/dev/null
-kubectl -n gleipnir create token controller --duration=2h > "$work/token"
+kubectl -n gleipnir create token gleipnir-controller --duration=2h > "$work/token"
 kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$work/ca.crt"
 # The pods reach the machine of the test under this address.
 HOST_ADDRESS="$(docker network inspect kind | jq -r '.[0].IPAM.Config[].Gateway | select(. != null and contains("."))')" CONTROLLER_IMAGE="$address/gleipnir:proof" \
   CLUSTER_SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" CLUSTER_CA="$work/ca.crt" \
-  CLUSTER_TOKEN="$work/token" go test -v -count=1 -timeout 75m -tags=proof -run "${ONLY:-.}" ./controller
+  CLUSTER_TOKEN="$work/token" CORE_IDENTITY="$work/identity" go test -v -count=1 -timeout 75m -tags=proof -run "${ONLY:-.}" ./controller
 kubectl -n gleipnir get members.gleipnir.iraven.io,pods
 for _ in $(seq 60); do
   left="$(kubectl get pods -A -l aviary.iraven.io/wall=machine --no-headers 2>/dev/null)"

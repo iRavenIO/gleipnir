@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	ctl "github.com/iRavenIO/gleipnir/internal/controller"
+	"github.com/iRavenIO/gleipnir/internal/controller/owners"
 	"github.com/iRavenIO/gleipnir/internal/kubetest"
 	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/placement"
@@ -31,6 +32,7 @@ type cluster struct {
 	// trusted is the Secret after the last round that was right.
 	trusted fields
 	kube    *kubetest.Server
+	spaces  map[string]string
 	stores  placement.Stores
 	now     *ctl.Controller
 	// core is the base behind its session. Without it no run has a folder or a result.
@@ -38,8 +40,6 @@ type cluster struct {
 }
 
 type fields = map[string]any
-
-const space = "owners"
 
 // long is a run with the longest limit: the clock of these tests runs ahead while a leader is elected.
 const long = `{"kind":"command","image":"standard","command":["true"],"limits":{"time_seconds":86400}}`
@@ -86,12 +86,12 @@ func (c *cluster) start() {
 	}
 	require.Equal(c.t, c.entry.ID, me.ID)
 	api.Key, c.key = me.Key, me.Key
+	all := &owners.Owners{Kube: c.kube.Pod().Client, Self: "controller", Clock: c.clock}
 	c.now = &ctl.Controller{Member: me.ID, Trust: me.Trust, Room: 5, Home: "test", Remember: me.Remember, API: api,
-		Work:   &ctl.Work{Kube: c.kube.Pod().Client, Clock: c.clock, Name: "controller"},
-		Stores: func(context.Context, uint64) (placement.Stores, error) { return c.stores, nil },
-		Space:  func(string) string { return space }, Spaces: func() []string { return []string{space} }}
+		Work:   &ctl.Work{Kube: all.Kube, Owners: all, Clock: c.clock},
+		Stores: func(context.Context, uint64) (placement.Stores, error) { return c.stores, nil }}
 	if c.core != nil {
-		f := &ctl.Files{Kube: c.kube.Pod().Client, API: api, Base: c.core, PublicKey: "public", Name: "controller", Dir: c.t.TempDir(), Pause: time.Millisecond}
+		f := &ctl.Files{Owners: all, API: api, Base: func(space string) (ctl.Base, string, error) { return c.core, "key of " + space, nil }, Dir: c.t.TempDir(), Pause: time.Millisecond}
 		ctx, stop := context.WithCancel(c.t.Context())
 		if c.core.stop != nil {
 			c.core.stop() // the process before
@@ -123,10 +123,29 @@ func (c *cluster) in(run, state string) func() bool {
 	return func() bool { s, _ := c.state(run); return s == state }
 }
 
-const baseRuns = "/apis/aviary.iraven.io/v1alpha1/namespaces/" + space + "/runs/"
+// space is the namespace of the owner of a run, or empty while the owner has none. It stays when the database is put back to a time before the run.
+func (c *cluster) space(run string) string {
+	c.t.Helper()
+	if c.spaces[run] == "" {
+		var space string
+		err := c.store.DB.QueryOne(c.t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT o.space FROM gleipnir_owners o JOIN gleipnir_runs r ON r.owner = o.owner WHERE r.id = ?", Args: []any{run}}, &space)
+		if err != nil {
+			return ""
+		}
+		if c.spaces == nil {
+			c.spaces = map[string]string{}
+		}
+		c.spaces[run] = space
+	}
+	return c.spaces[run]
+}
+
+func (c *cluster) basePath(run string) string {
+	return "/apis/aviary.iraven.io/v1alpha1/namespaces/" + c.space(run) + "/runs/" + ctl.NameOf(run)
+}
 
 // base gives the object of a run, or nil.
-func (c *cluster) base(run string) fields { return c.kube.Read(baseRuns + ctl.NameOf(run)) }
+func (c *cluster) base(run string) fields { return c.kube.Read(c.basePath(run)) }
 
 // says is what the operator of the base writes.
 func (c *cluster) says(run string, state fields) {
@@ -138,7 +157,7 @@ func (c *cluster) says(run string, state fields) {
 		state["startedAt"] = c.clock.Now().UTC().Format(time.RFC3339)
 	}
 	o["status"] = state
-	c.kube.Set(baseRuns+ctl.NameOf(run), o)
+	c.kube.Set(c.basePath(run), o)
 }
 
 func (c *cluster) confirm() {
@@ -147,7 +166,7 @@ func (c *cluster) confirm() {
 }
 
 func (c *cluster) assignment(run string) fields {
-	return c.kube.Read("/apis/gleipnir.iraven.io/v1alpha1/namespaces/" + space + "/assignments/" + ctl.NameOf(run))
+	return c.kube.Read("/apis/gleipnir.iraven.io/v1alpha1/namespaces/" + c.space(run) + "/assignments/" + ctl.NameOf(run))
 }
 
 func (c *cluster) placementOf(run string) (state string) {
@@ -269,7 +288,7 @@ func TestController_AnAssignmentThatIsGone(t *testing.T) {
 	c.until("it is made", func() bool { return c.base(id) != nil })
 	c.says(id, fields{"state": "running"})
 	c.until("it runs", c.in(id, "running"))
-	require.NoError(t, c.now.Work.Kube.DeleteKind(t.Context(), ctl.Assignments, space, ctl.NameOf(id), c.assignment(id)["metadata"].(fields)["uid"].(string)))
+	require.NoError(t, c.now.Work.Kube.DeleteKind(t.Context(), ctl.Assignments, c.space(id), ctl.NameOf(id), c.assignment(id)["metadata"].(fields)["uid"].(string)))
 	c.until("it ends", c.in(id, "interrupted"))
 	require.Nil(t, c.base(id))
 }

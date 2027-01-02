@@ -26,7 +26,7 @@ const (
 	makeWithin = 10 * time.Minute
 	// againAfter is the time until a call for the changes is made again when it failed.
 	againAfter = 5 * time.Second
-	// keepAssignment is how long an assignment is kept after its end.
+	// keepAssignment is how long an assignment and its run are kept after the end.
 	keepAssignment = time.Hour
 	mostCause      = 2048
 	// restFor is how long the place of a run is not given away after its end. The base counts a run until it has begun to remove what is left of it.
@@ -47,9 +47,6 @@ type Controller struct {
 	Trust members.Trust
 	// Stores opens the objects that keep the log of a round or of an older one.
 	Stores func(ctx context.Context, round uint64) (placement.Stores, error)
-	// Space is the namespace for the runs of an owner, and Spaces are all that there are.
-	Space  func(owner string) string
-	Spaces func() []string
 	// Room is how many runs may live here at once.
 	Room int
 	// Home is the namespace of the object that shows this member. Without it nothing is shown.
@@ -369,7 +366,7 @@ func (c *Controller) restore(ctx context.Context, name string) error {
 		case "":
 			err = errors.Join(err, c.over(i, placement.Ended))
 		case placement.Placed:
-			err = errors.Join(err, c.stop(ctx, c.Space(i.Owner), i.ID, "The installation does not know this run any more: its database was put back."))
+			err = errors.Join(err, c.stop(ctx, i.Owner, i.ID, "The installation does not know this run any more: its database was put back."))
 		}
 	}
 	return errors.Join(err, c.takeIn(taken{Seen: seen}))
@@ -413,9 +410,10 @@ func (c *Controller) bring(ctx context.Context, i placement.Item) error {
 	return err
 }
 
-// place tells the installation of a placement and gives the run to its member, which is this cluster.
+// place tells the installation of a placement and gives the run to its member, which is this cluster. The owner of an item is the name of the
+// owner's namespace: the installation made it from the caller, and the cluster learns nothing else of them.
 func (c *Controller) place(ctx context.Context, i placement.Item) error {
-	space, number := c.Space(i.Owner), c.log.Number(i).String()
+	space, number := i.Owner, c.log.Number(i).String()
 	var a Assignment
 	err := c.Work.Kube.GetKind(ctx, Assignments, space, NameOf(i.ID), &a)
 	switch {
@@ -448,6 +446,9 @@ func (c *Controller) accept(ctx context.Context, space string, i placement.Item,
 		}
 		return c.over(i, placement.Ended)
 	}
+	if err := c.Work.Owners.Make(ctx, space); err != nil {
+		return err
+	}
 	// The ten minutes count from before the call, so that they end here before they end there.
 	before := c.Work.Clock.Now().UTC().Truncate(time.Second).Add(makeWithin)
 	n, err := c.API.needs(ctx, run, number)
@@ -456,12 +457,7 @@ func (c *Controller) accept(ctx context.Context, space string, i placement.Item,
 		return not("")
 	case "run_started":
 		// Without its assignment nobody ends the run in time.
-		var r baseRun
-		err := c.Work.Kube.GetKind(ctx, Runs, space, NameOf(run), &r)
-		if err == nil {
-			err = c.Work.Kube.DeleteKind(ctx, Runs, space, NameOf(run), r.Meta.UID)
-		}
-		if err != nil && !errors.Is(err, kube.ErrNotFound) {
+		if err := c.Work.remove(ctx, space, NameOf(run)); err != nil {
 			return err
 		}
 		return not("The cluster lost what it knew of the run, and the end of the run with it.")
@@ -478,8 +474,12 @@ func (c *Controller) accept(ctx context.Context, space string, i placement.Item,
 		}
 	}
 	err = c.Work.Kube.CreateKind(ctx, Assignments, space, NewAssignment(space, spec), nil)
-	if errors.Is(err, kube.ErrExists) {
+	switch {
+	case errors.Is(err, kube.ErrExists):
 		return nil
+	case errors.Is(err, kube.ErrNotFound), errors.Is(err, kube.ErrRefused):
+		// The namespace may be gone. The next turn makes it again.
+		c.Work.Owners.Forget(space)
 	}
 	return err
 }
@@ -519,30 +519,28 @@ func (c *Controller) work(ctx context.Context) error {
 	}
 	var failed error
 	there, free, others, resting := map[string]bool{}, c.places(), 0, 0
-	for _, space := range c.Spaces() {
-		all, err := kube.ListKind[Assignment](ctx, c.Work.Kube, Assignments, space)
-		if err != nil {
-			failed = errors.Join(failed, err)
+	// Those of all owners. The namespace of each says whose it is.
+	all, err := kube.ListKind[Assignment](ctx, c.Work.Kube, Assignments, "")
+	if err != nil {
+		return err
+	}
+	for _, a := range all {
+		there[a.Spec.Run] = true
+		if a.Status.State == Reported {
+			if c.Work.Files != nil {
+				c.Work.Files.Forget(a.Spec.Run)
+			}
+			if at := a.Status.EndedAt; at != nil && c.Work.Clock.Now().Sub(*at) < restFor {
+				resting++
+			}
+			failed = errors.Join(failed, c.sweep(ctx, a))
 			continue
 		}
-		for _, a := range all {
-			there[a.Spec.Run] = true
-			if a.Status.State == Reported {
-				if c.Work.Files != nil {
-					c.Work.Files.Forget(a.Spec.Run)
-				}
-				if at := a.Status.EndedAt; at != nil && c.Work.Clock.Now().Sub(*at) < restFor {
-					resting++
-				}
-				failed = errors.Join(failed, c.sweep(ctx, space, a))
-				continue
-			}
-			free--
-			if c.log == nil || !strings.HasPrefix(a.Spec.Number, strconv.FormatUint(c.log.Round(), 10)+".") {
-				others++
-			}
-			failed = errors.Join(failed, c.step(ctx, space, a.Spec.Run))
+		free--
+		if c.log == nil || !strings.HasPrefix(a.Spec.Number, strconv.FormatUint(c.log.Round(), 10)+".") {
+			others++
 		}
+		failed = errors.Join(failed, c.step(ctx, a.Meta.Namespace, a.Spec.Run))
 	}
 	for run := range c.told {
 		if !there[run] {
@@ -599,8 +597,9 @@ func (c *Controller) step(ctx context.Context, space, run string) error {
 	return nil
 }
 
-// sweep removes an assignment that is over, once the log does not need it any more.
-func (c *Controller) sweep(ctx context.Context, space string, a Assignment) error {
+// sweep removes an assignment that is over and its run, once the log does not need them any more. The run stays until then, so that a create
+// that was held up finds the name taken: it is sent with a token of the owner, and no token holds that long.
+func (c *Controller) sweep(ctx context.Context, a Assignment) error {
 	if c.log == nil || a.Status.EndedAt == nil || c.Work.Clock.Now().Sub(*a.Status.EndedAt) < keepAssignment {
 		return nil
 	}
@@ -609,7 +608,10 @@ func (c *Controller) sweep(ctx context.Context, space string, a Assignment) erro
 			return nil
 		}
 	}
-	return c.Work.Kube.DeleteKind(ctx, Assignments, space, a.Meta.Name, a.Meta.UID)
+	if err := c.Work.remove(ctx, a.Meta.Namespace, a.Meta.Name); err != nil {
+		return err
+	}
+	return c.Work.Kube.DeleteKind(ctx, Assignments, a.Meta.Namespace, a.Meta.Name, a.Meta.UID)
 }
 
 // clean makes a text from the cluster one that the installation takes as a cause.

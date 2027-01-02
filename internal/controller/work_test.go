@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/iRavenIO/gleipnir/internal/controller/owners"
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/kube"
 	"github.com/iRavenIO/gleipnir/internal/kubetest"
@@ -17,9 +18,9 @@ import (
 type fields = map[string]any
 
 const (
-	space     = "owners"
-	runs      = "/apis/aviary.iraven.io/v1alpha1/namespaces/owners/runs/"
-	assigned  = "/apis/gleipnir.iraven.io/v1alpha1/namespaces/owners/assignments/"
+	space     = "gl-aaaaaaaaaaaaaaaaaaaa"
+	runs      = "/apis/aviary.iraven.io/v1alpha1/namespaces/" + space + "/runs/"
+	assigned  = "/apis/gleipnir.iraven.io/v1alpha1/namespaces/" + space + "/assignments/"
 	policyAt  = "/apis/aviary.iraven.io/v1alpha1/clusterpolicies/aviary"
 	finalizer = "aviary.iraven.io/remove-run"
 )
@@ -38,6 +39,7 @@ func newBench(t *testing.T, change func(*AssignmentSpec)) *bench {
 	b := &bench{t: t, server: kubetest.New(t, clk), clock: clk, run: ids.New("run")}
 	b.server.Set(policyAt, fields{"spec": fields{"levels": []any{fields{"name": "container"}}, "images": []any{fields{"name": "standard"}}}})
 	b.Work = b.copyOf(b.server.Pod())
+	require.NoError(t, b.Owners.Make(t.Context(), space))
 	spec := AssignmentSpec{Run: b.run, Number: "2.17", Level: domain.LevelNormal, Image: domain.ImageStandard, Command: []string{"sh", "-c", "true"},
 		TimeSeconds: 90, MakeBefore: clk.Now().Add(10 * time.Minute)}
 	if change != nil {
@@ -48,7 +50,7 @@ func newBench(t *testing.T, change func(*AssignmentSpec)) *bench {
 }
 
 func (b *bench) copyOf(p *kubetest.Pod) *Work {
-	return &Work{Kube: p.Client, Clock: b.clock, Name: "system:serviceaccount:gleipnir:controller"}
+	return &Work{Kube: p.Client, Clock: b.clock, Owners: &owners.Owners{Kube: p.Client, Self: "controller", Clock: b.clock}}
 }
 
 func (b *bench) step() AssignmentState {
@@ -81,7 +83,7 @@ func TestStep_FromAnAssignmentToItsEnd(t *testing.T) {
 	b := newBench(t, nil)
 	require.Equal(t, Accepted, b.step().State)
 	made := b.base()
-	require.Equal(t, fields{"createdBy": "system:serviceaccount:gleipnir:controller", "interaction": "none", "life": "task", "level": "container",
+	require.Equal(t, fields{"createdBy": "system:serviceaccount:" + space + ":owner", "interaction": "none", "life": "task", "level": "container",
 		"image": "standard", "program": fields{"kind": "command", "argv": []any{"sh", "-c", "true"}}, "settings": fields{"run.maxMinutes": 2.0}}, made["spec"])
 	require.Equal(t, strings.ReplaceAll(b.run, "_", "-"), made["metadata"].(fields)["name"])
 	for _, state := range []string{"preparing", "waiting", "starting"} {
@@ -151,6 +153,22 @@ func TestStep_Stop(t *testing.T) {
 	require.NotNil(t, b.base()["metadata"].(fields)["deletionTimestamp"])
 	require.Equal(t, Started, b.step().State, "it is not over while something of it is left")
 	b.server.Set(runs+NameOf(b.run), nil)
+	require.Equal(t, &End{State: domain.Interrupted, Cause: domain.StoppedCause}, b.step().End)
+}
+
+// A run that has not begun is stopped and not deleted, so the name stays taken.
+func TestStep_StopBeforeTheBegin(t *testing.T) {
+	b := newBench(t, nil)
+	b.step()
+	require.NoError(t, b.Kube.PatchKind(t.Context(), Assignments, space, NameOf(b.run), false, fields{"spec": fields{"stop": domain.StoppedCause}}, nil))
+	b.step()
+	require.Nil(t, b.base()["spec"].(fields)["stop"], "the cause is kept first")
+	for range 2 {
+		b.step()
+		require.Equal(t, true, b.base()["spec"].(fields)["stop"])
+		require.Nil(t, b.base()["metadata"].(fields)["deletionTimestamp"])
+	}
+	b.says(fields{"id": "run_A", "state": "interrupted", "end": fields{"reason": "stopped"}})
 	require.Equal(t, &End{State: domain.Interrupted, Cause: domain.StoppedCause}, b.step().End)
 }
 

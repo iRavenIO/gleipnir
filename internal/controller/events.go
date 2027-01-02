@@ -154,8 +154,8 @@ func (f *Files) read(ctx context.Context, c *carried, s *saying, a Assignment, u
 // attach reads over one connection. Nil: the program is over and the buffer has all of it.
 func (f *Files) attach(ctx context.Context, c *carried, s *saying, a Assignment, uid, id string) error {
 	var p Program
-	if err := f.open(ctx, c, a, uid, func() (err error) {
-		p, err = f.Base.Program(ctx, id, uint64(s.at[0]), uint64(s.at[1])) //nolint:gosec // counts
+	if err := f.open(ctx, c, a, uid, func(b Base) (err error) {
+		p, err = b.Program(ctx, id, uint64(s.at[0]), uint64(s.at[1])) //nolint:gosec // counts
 		return err
 	}); err != nil {
 		return err
@@ -217,7 +217,7 @@ func (s *saying) skip(stream int, to int64) {
 func (f *Files) missing(ctx context.Context, c *carried, s *saying, a Assignment, uid, id string) (lost, err error) {
 	var wrote [2]int64
 	known := false
-	if err := f.open(ctx, c, a, uid, func() (err error) { wrote, known, err = f.Base.Wrote(ctx, id); return err }); err != nil {
+	if err := f.open(ctx, c, a, uid, func(b Base) (err error) { wrote, known, err = b.Wrote(ctx, id); return err }); err != nil {
 		return nil, err
 	}
 	if !known {
@@ -379,7 +379,7 @@ func ofProgram(text []byte) bool {
 func (f *Files) Began(a Assignment, uid, id string) (began, known, done bool) {
 	done, err := f.do(a.Spec.Run, "began", resultWithin, false, func(ctx context.Context, c *carried) error {
 		var found bool
-		if err := f.open(ctx, c, a, uid, func() (err error) { found, err = f.Base.Began(ctx, id); return err }); err != nil {
+		if err := f.open(ctx, c, a, uid, func(b Base) (err error) { found, err = b.Began(ctx, id); return err }); err != nil {
 			return err
 		}
 		f.mu.Lock()

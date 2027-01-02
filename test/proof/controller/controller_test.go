@@ -1,6 +1,6 @@
 //go:build proof
 
-// Package controller tries the controller's work on the cluster of test/proof, with the rights of rights.yaml.
+// Package controller tries the controller's work on the cluster of test/proof, with the rights of the chart.
 package controller
 
 import (
@@ -17,13 +17,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/gleipnir/internal/controller"
+	"github.com/iRavenIO/gleipnir/internal/controller/owners"
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/kube"
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
 )
 
-const space = "owners"
+// space is the namespace of an owner of this test.
+const space = "gl-assignmentsofthetest"
 
 func work(t *testing.T) *controller.Work {
 	t.Helper()
@@ -34,8 +36,18 @@ func work(t *testing.T) *controller.Work {
 	token, err := os.ReadFile(os.Getenv("CLUSTER_TOKEN"))
 	require.NoError(t, err)
 	web := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}}}
-	return &controller.Work{Clock: clock.System{}, Name: "system:serviceaccount:gleipnir:controller",
-		Kube: &kube.Client{Server: os.Getenv("CLUSTER_SERVER"), HTTP: web, Token: func() (string, error) { return strings.TrimSpace(string(token)), nil }}}
+	k := &kube.Client{Server: os.Getenv("CLUSTER_SERVER"), HTTP: web, Namespace: home, Authority: ca, Token: func() (string, error) { return strings.TrimSpace(string(token)), nil }}
+	return &controller.Work{Clock: clock.System{}, Kube: k, Owners: &owners.Owners{Kube: k, Self: account, Clock: clock.System{}}}
+}
+
+// owner makes the namespace of an owner, and waits until the cluster takes runs there: a quota that is new refuses them for a moment.
+func owner(t *testing.T, w *controller.Work, space string) {
+	t.Helper()
+	require.NoError(t, w.Owners.Make(t.Context(), space))
+	require.Eventually(t, func() bool {
+		_, err := kube.ListKind[controller.Assignment](t.Context(), w.Owners.As(space), controller.Runs, space)
+		return err == nil && kubectl(t, "", "-n", space, "get", "resourcequota", "owner", "-o", "jsonpath={.status.hard}") != ""
+	}, time.Minute, time.Second)
 }
 
 func assign(t *testing.T, w *controller.Work, change func(*controller.AssignmentSpec)) string {
@@ -74,6 +86,7 @@ func until(t *testing.T, run string, state controller.State, copies ...*controll
 // TestAssignment does the steps itself, so it runs while no copy of the command is there.
 func TestAssignment(t *testing.T) {
 	w := work(t)
+	owner(t, w, space)
 	t.Run("ends well", func(t *testing.T) {
 		run := assign(t, w, func(*controller.AssignmentSpec) {})
 		require.Equal(t, domain.Completed, until(t, run, controller.Ended, w, work(t)).End.State)

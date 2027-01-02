@@ -56,7 +56,7 @@ func speaks(t *testing.T, more map[string]string) (*speaker, *kubetest.Server) {
 	file := filepath.Join(t.TempDir(), "identity")
 	require.NoError(t, os.WriteFile(file, identity, 0o600))
 	k.Set("/apis/aviary.iraven.io/v1alpha1/clusterpolicies/aviary", map[string]any{"spec": map[string]any{}, "status": map[string]any{"coreFingerprint": fingerprint}})
-	env := map[string]string{"GLEIPNIR_URL": "https://odin.example.com", "GLEIPNIR_RUNS_NAMESPACE": "runs", "GLEIPNIR_CORE_IDENTITY_FILE": file,
+	env := map[string]string{"GLEIPNIR_URL": "https://odin.example.com", "GLEIPNIR_CORE_IDENTITY_FILE": file,
 		"GLEIPNIR_FILES_DIR": t.TempDir()}
 	for name, v := range more {
 		env[name] = v
@@ -67,7 +67,6 @@ func speaks(t *testing.T, more map[string]string) (*speaker, *kubetest.Server) {
 func TestController_WhatIsSetWrong(t *testing.T) {
 	for name, wrong := range map[string]map[string]string{
 		"GLEIPNIR_URL":                {"GLEIPNIR_URL": "http://odin.example.com"},
-		"GLEIPNIR_RUNS_NAMESPACE":     {"GLEIPNIR_RUNS_NAMESPACE": "a/b"},
 		"GLEIPNIR_ROOM":               {"GLEIPNIR_ROOM": "0"},
 		"GLEIPNIR_CORE_IDENTITY_FILE": {"GLEIPNIR_CORE_IDENTITY_FILE": "/is/not/there"},
 		"GLEIPNIR_FILES_DIR":          {"GLEIPNIR_FILES_DIR": "/is/not/there"},

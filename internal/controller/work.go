@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/iRavenIO/gleipnir/internal/controller/owners"
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/kube"
 	"github.com/iRavenIO/odin/pkg/clock"
@@ -17,10 +18,11 @@ var baseLevels = map[string]string{domain.LevelNormal: "container"}
 
 // Work brings assignments to their end. It keeps nothing in memory: each step follows from the objects, and can be done twice.
 type Work struct {
-	Kube  *kube.Client
-	Clock clock.Clock
-	// Name is the one by which the API server knows the controller. The base wants it in each run.
-	Name string
+	// Kube is the controller's own client: for its own kinds and for the policy of the base. All that belongs to an owner goes through the
+	// client of that owner.
+	Kube   *kube.Client
+	Owners *owners.Owners
+	Clock  clock.Clock
 	// Files carries the folder in and the result out. Without it no run has either.
 	Files Carrier
 }
@@ -61,8 +63,9 @@ func (w *Work) Step(ctx context.Context, namespace, run string) (Assignment, err
 	if a.Status.State == Ended || a.Status.State == Reported {
 		return a, nil
 	}
+	as := w.Owners.As(namespace)
 	var r baseRun
-	err := w.Kube.GetKind(ctx, Runs, namespace, a.Meta.Name, &r)
+	err := as.GetKind(ctx, Runs, namespace, a.Meta.Name, &r)
 	switch {
 	case errors.Is(err, kube.ErrNotFound) && a.Status.Object != "":
 		cause := "The object of the run is gone from the cluster, and the end of the run with it."
@@ -71,15 +74,15 @@ func (w *Work) Step(ctx context.Context, namespace, run string) (Assignment, err
 		}
 		return w.end(ctx, a, End{State: domain.Interrupted, Cause: cause})
 	case errors.Is(err, kube.ErrNotFound):
-		return w.make(ctx, a)
+		return w.make(ctx, as, a)
 	case err != nil:
 		return a, err
 	}
-	return w.follow(ctx, a, r)
+	return w.follow(ctx, as, a, r)
 }
 
 // make creates the run of the base, or ends an assignment that cannot have one.
-func (w *Work) make(ctx context.Context, a Assignment) (Assignment, error) {
+func (w *Work) make(ctx context.Context, as *kube.Client, a Assignment) (Assignment, error) {
 	if a.Spec.Stop != "" {
 		return w.end(ctx, a, End{State: domain.Interrupted, Cause: a.Spec.Stop})
 	}
@@ -112,7 +115,7 @@ func (w *Work) make(ctx context.Context, a Assignment) (Assignment, error) {
 	}
 	in := baseRun{APIVersion: baseGroup + "/v1alpha1", Kind: "Run",
 		Meta: kube.Meta{Name: a.Meta.Name, Namespace: a.Meta.Namespace, Annotations: map[string]string{numberNote: a.Spec.Number}},
-		Spec: baseSpec{CreatedBy: w.Name, Program: baseProgram{Kind: "command", Argv: a.Spec.Command}, Interaction: "none", Life: "task",
+		Spec: baseSpec{CreatedBy: owners.User(a.Meta.Namespace), Program: baseProgram{Kind: "command", Argv: a.Spec.Command}, Interaction: "none", Life: "task",
 			Level: level, Image: a.Spec.Image,
 			// The base counts in minutes. The controller holds the seconds, and this is for a cluster without a controller.
 			Settings: map[string]any{"run.maxMinutes": (a.Spec.TimeSeconds + 59) / 60}}}
@@ -141,14 +144,14 @@ func (w *Work) make(ctx context.Context, a Assignment) (Assignment, error) {
 		}
 	}
 	var r baseRun
-	if err := w.Kube.CreateKind(ctx, Runs, a.Meta.Namespace, in, &r); err != nil {
+	if err := as.CreateKind(ctx, Runs, a.Meta.Namespace, in, &r); err != nil {
 		// Also when it exists, or when nobody knows: the next step finds it.
 		return a, err
 	}
-	return w.follow(ctx, a, r)
+	return w.follow(ctx, as, a, r)
 }
 
-func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment, error) {
+func (w *Work) follow(ctx context.Context, as *kube.Client, a Assignment, r baseRun) (Assignment, error) {
 	if r.Meta.Annotations[numberNote] != a.Spec.Number {
 		return w.end(ctx, a, End{State: domain.Failed, Cause: "The cluster has an object of this run that another placement made."})
 	}
@@ -160,7 +163,7 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 	}
 	// The base gives a second id when the database of the cluster lost the state of the run. The program then begins once more.
 	if was := a.Status.RunID; was != "" && r.Status.ID != was {
-		if err := w.Kube.DeleteKind(ctx, Runs, a.Meta.Namespace, a.Meta.Name, r.Meta.UID); err != nil {
+		if err := as.DeleteKind(ctx, Runs, a.Meta.Namespace, a.Meta.Name, r.Meta.UID); err != nil {
 			return a, err
 		}
 		return w.end(ctx, a, End{State: domain.Interrupted, Cause: "The database of the cluster went back. The run was ended, and it is not known what it did."})
@@ -230,11 +233,18 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 		w.Files.Bring(a, r.Meta.UID, r.Status.ID)
 	}
 	if next.Ending != "" && r.Meta.Deleted == nil {
-		if w.Files != nil && next.StartedAt != nil && !w.Files.Stop(a, r.Meta.UID, r.Status.ID) {
+		if next.StartedAt == nil {
+			// The base ends a run that has not begun, and the object stays: a create that comes late finds the name taken.
+			if r.Spec.Stop {
+				return a, nil
+			}
+			return a, as.PatchKind(ctx, Runs, a.Meta.Namespace, a.Meta.Name, false, map[string]any{"spec": map[string]any{"stop": true}}, nil)
+		}
+		if w.Files != nil && !w.Files.Stop(a, r.Meta.UID, r.Status.ID) {
 			return a, nil
 		}
 		// The base ends the program of a run that is deleted, and the object goes when nothing of the run is left.
-		return a, w.Kube.DeleteKind(ctx, Runs, a.Meta.Namespace, a.Meta.Name, r.Meta.UID)
+		return a, as.DeleteKind(ctx, Runs, a.Meta.Namespace, a.Meta.Name, r.Meta.UID)
 	}
 	return a, nil
 }
@@ -311,6 +321,20 @@ func (w *Work) say(ctx context.Context, a Assignment, next AssignmentState) (Ass
 		return a, err
 	}
 	return out, nil
+}
+
+// remove deletes the run of the base that has a name, as its owner, if there is one.
+func (w *Work) remove(ctx context.Context, space, name string) error {
+	as := w.Owners.As(space)
+	var r baseRun
+	err := as.GetKind(ctx, Runs, space, name, &r)
+	if err == nil && r.Meta.Deleted == nil {
+		err = as.DeleteKind(ctx, Runs, space, name, r.Meta.UID)
+	}
+	if errors.Is(err, kube.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 func (w *Work) policy(ctx context.Context) (p basePolicy, err error) {

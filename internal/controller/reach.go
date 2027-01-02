@@ -91,8 +91,8 @@ func (f *Files) Equip(a Assignment, uid, id, digest string) string {
 			return err
 		}
 		secrets := []client.Secret{{Name: secretName, Use: client.SecretUse{Hosts: []string{host}, Header: "authorization", Format: bearerForm, Variable: tokenVariable}}}
-		return f.open(ctx, c, a, uid, func() error {
-			return f.Base.SendSecrets(ctx, client.Created(id, digest), secrets, map[string][]byte{secretName: []byte(token)})
+		return f.open(ctx, c, a, uid, func(b Base) error {
+			return b.SendSecrets(ctx, client.Created(id, digest), secrets, map[string][]byte{secretName: []byte(token)})
 		})
 	})
 	if !done || err == nil {

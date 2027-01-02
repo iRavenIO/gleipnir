@@ -17,7 +17,7 @@ spec:
   template:
     metadata: {labels: {app: gleipnir-controller}}
     spec:
-      serviceAccountName: controller
+      serviceAccountName: gleipnir-controller
       terminationGracePeriodSeconds: 10
       securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
       containers:
@@ -29,9 +29,7 @@ spec:
             - {name: GLEIPNIR_JOIN_WORD_FILE, value: /installation/word}
             - {name: GLEIPNIR_CORE_IDENTITY_FILE, value: /core/identity}
             - {name: GLEIPNIR_FILES_DIR, value: /files}
-            - {name: GLEIPNIR_RUNS_NAMESPACE, value: owners}
             - {name: GLEIPNIR_ROOM, value: "20"}
-            - {name: GLEIPNIR_ACCOUNT, value: controller}
             - {name: SSL_CERT_FILE, value: /installation/certificate}
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

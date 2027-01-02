@@ -1,0 +1,52 @@
+# The one account of the controller, and its rights. It reads no Secret and no run of an owner.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: "{{ .Values.account }}", namespace: "{{ .Release.Namespace }}"}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: gleipnir-controller}
+rules:
+  - {apiGroups: [gleipnir.iraven.io], resources: [owners, owners/status, assignments, assignments/status], verbs: [create, get, list, watch, update, patch, delete]}
+  - {apiGroups: [aviary.iraven.io], resources: [clusterpolicies], verbs: [get, list]}
+  # What an owner gets.
+  - {apiGroups: [""], resources: [namespaces], verbs: [create, get, delete]}
+  - {apiGroups: [""], resources: [serviceaccounts, resourcequotas], verbs: [create]}
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [create, delete]}
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [gleipnir-owner, gleipnir-owner-keys, gleipnir-owner-token], verbs: [bind]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: gleipnir-controller}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: gleipnir-controller}
+subjects: [{kind: ServiceAccount, name: "{{ .Values.account }}", namespace: "{{ .Release.Namespace }}"}]
+---
+# The way to the core of the base is for the owners. The controller only gives it on.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: gleipnir-controller, namespace: "{{ .Values.base.namespace }}"}
+rules:
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [roles], resourceNames: ["{{ .Values.base.clientRole }}"], verbs: [bind]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: gleipnir-controller, namespace: "{{ .Values.base.namespace }}"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gleipnir-controller}
+subjects: [{kind: ServiceAccount, name: "{{ .Values.account }}", namespace: "{{ .Release.Namespace }}"}]
+---
+# Its own namespace: who it is, which copy works, and the log of placements.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: gleipnir-controller, namespace: "{{ .Release.Namespace }}"}
+rules:
+  - {apiGroups: [gleipnir.iraven.io], resources: [members, members/status], verbs: [get, list, watch, patch]}
+  - {apiGroups: [""], resources: [secrets], resourceNames: [gleipnir-member], verbs: [get, patch]}
+  - {apiGroups: [""], resources: [configmaps], verbs: [create, get, list, update, delete]}
+  - {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [create]}
+  - {apiGroups: [coordination.k8s.io], resources: [leases], resourceNames: [gleipnir-controller], verbs: [get, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: gleipnir-controller, namespace: "{{ .Release.Namespace }}"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gleipnir-controller}
+subjects: [{kind: ServiceAccount, name: "{{ .Values.account }}", namespace: "{{ .Release.Namespace }}"}]

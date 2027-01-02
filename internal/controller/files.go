@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/iRavenIO/aviary/go/client"
+	"github.com/iRavenIO/gleipnir/internal/controller/owners"
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/kube"
 	"github.com/iRavenIO/odin/pkg/logx"
@@ -28,7 +29,7 @@ const (
 	// baseDir is the folder of the program in the base.
 	baseDir = "/workspace"
 
-	// accessMinutes is how long the key of this controller opens one run. A new one is made after renewAfter.
+	// accessMinutes is how long the key of a session opens one run. A new one is made after renewAfter.
 	accessMinutes = 15
 	renewAfter    = 10 * time.Minute
 	// knownWithin is how long the core of the base has to learn of an access.
@@ -67,12 +68,11 @@ type Base interface {
 // Files is the Carrier of a cluster. What it holds is gone with the process: the next one fetches and sends again, and both ends
 // take the same bytes twice.
 type Files struct {
-	Kube *kube.Client
+	Owners *owners.Owners
 	// API is for bodies that take longer than other calls.
-	API  *Installation
-	Base Base
-	// PublicKey is the one of the session with the base, and Name the one by which the API server knows the controller.
-	PublicKey, Name string
+	API *Installation
+	// Base gives the session of the owner of a namespace with the base, and the public key of that session.
+	Base func(space string) (Base, string, error)
 	// Dir has room for the folders and results on their way, and for nothing else.
 	Dir string
 	// Pause is the time between two tries.
@@ -286,7 +286,9 @@ func (f *Files) Bring(a Assignment, uid, id string) {
 			return err
 		}
 		defer func() { _ = from.Close() }()
-		if err := f.open(ctx, c, a, uid, func() error { return f.Base.SendInput(ctx, id, "files", client.Input{Content: from, Bytes: got.Bytes}) }); err != nil {
+		if err := f.open(ctx, c, a, uid, func(b Base) error {
+			return b.SendInput(ctx, id, "files", client.Input{Content: from, Bytes: got.Bytes})
+		}); err != nil {
 			return err
 		}
 		_ = os.Remove(from.Name())
@@ -296,8 +298,8 @@ func (f *Files) Bring(a Assignment, uid, id string) {
 
 func (f *Files) Stop(a Assignment, uid, id string) bool {
 	done, err := f.do(a.Spec.Run, "stop", stopWithin, false, func(ctx context.Context, c *carried) error {
-		return f.open(ctx, c, a, uid, func() error {
-			_, err := f.Base.Stop(ctx, id)
+		return f.open(ctx, c, a, uid, func(b Base) error {
+			_, err := b.Stop(ctx, id)
 			return err
 		})
 	})
@@ -329,16 +331,21 @@ func (f *Files) Result(a Assignment, uid, id string) (string, bool) {
 	return f.runs[a.Spec.Run].lost, true
 }
 
-// open lets the key of this controller use the run, if it does not yet, and calls the base. The core learns of a new access a few seconds
+// open lets the key of the owner's session use the run, if it does not yet, and calls the base as the owner. The core learns of a new access a few seconds
 // later, and says until then that there is no such run.
-func (f *Files) open(ctx context.Context, c *carried, a Assignment, uid string, call func() error) error {
+func (f *Files) open(ctx context.Context, c *carried, a Assignment, uid string, call func(Base) error) error {
+	space := a.Meta.Namespace
+	base, key, err := f.Base(space)
+	if err != nil {
+		return fromBase{err}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if time.Since(c.opened) >= renewAfter {
 		mark := rand.Text()[:10]
-		err := f.Kube.CreateKind(ctx, accesses, a.Meta.Namespace, map[string]any{"apiVersion": baseGroup + "/v1alpha1", "kind": "RunAccess",
-			"metadata": kube.Meta{Name: a.Meta.Name + "-" + strings.ToLower(mark), Namespace: a.Meta.Namespace},
-			"spec": map[string]any{"createdBy": f.Name, "run": map[string]string{"name": a.Meta.Name, "uid": uid}, "publicKey": f.PublicKey, "role": "use",
+		err := f.Owners.As(space).CreateKind(ctx, accesses, space, map[string]any{"apiVersion": baseGroup + "/v1alpha1", "kind": "RunAccess",
+			"metadata": kube.Meta{Name: a.Meta.Name + "-" + strings.ToLower(mark), Namespace: space},
+			"spec": map[string]any{"createdBy": owners.User(space), "run": map[string]string{"name": a.Meta.Name, "uid": uid}, "publicKey": key, "role": "use",
 				"validMinutes": accessMinutes}}, nil)
 		if err != nil {
 			return fromBase{err}
@@ -346,7 +353,7 @@ func (f *Files) open(ctx context.Context, c *carried, a Assignment, uid string, 
 		c.opened = time.Now()
 	}
 	for late := time.Now().Add(knownWithin); ; {
-		err := call()
+		err := call(base)
 		var said *client.Error
 		if err == nil {
 			return nil
@@ -369,7 +376,7 @@ func (f *Files) open(ctx context.Context, c *carried, a Assignment, uid string, 
 // result brings the patch and the named outputs, and says what the base does not have of them.
 func (f *Files) result(ctx context.Context, c *carried, a Assignment, uid, id string) (lost string, err error) {
 	var has client.Result
-	if err := f.open(ctx, c, a, uid, func() (err error) { has, err = f.Base.Result(ctx, id); return err }); err != nil {
+	if err := f.open(ctx, c, a, uid, func(b Base) (err error) { has, err = b.Result(ctx, id); return err }); err != nil {
 		return "", err
 	}
 	// fetch gives a part of the base as a file, or nil when the base does not have it.
@@ -380,7 +387,7 @@ func (f *Files) result(ctx context.Context, c *carried, a Assignment, uid, id st
 		}
 		to := f.path(a.Spec.Run, name)
 		_ = os.Remove(to) // of an earlier try
-		if err := f.open(ctx, c, a, uid, func() error { return f.Base.FetchPart(ctx, id, has.Parts[i], to) }); err != nil {
+		if err := f.open(ctx, c, a, uid, func(b Base) error { return b.FetchPart(ctx, id, has.Parts[i], to) }); err != nil {
 			return nil, 0, err
 		}
 		file, err := os.Open(to)

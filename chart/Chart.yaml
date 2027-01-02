@@ -1,0 +1,7 @@
+apiVersion: v2
+name: gleipnir
+description: The rights of the controller of Gleipnir in a cluster
+type: application
+version: 0.0.0
+annotations:
+  artifacthub.io/license: Apache-2.0

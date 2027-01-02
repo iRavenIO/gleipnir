@@ -1,0 +1,7 @@
+# The account of the controller, in the namespace of this release. GLEIPNIR_ACCOUNT of the controller is the same name.
+account: gleipnir-controller
+# Aviary, the base, as its own chart installs it.
+base:
+  namespace: aviary-system
+  operator: aviary-operator
+  clientRole: aviary-client
