@@ -1,0 +1,23 @@
+# What an owner of runs, the operator of the base and the controller may do in an owner's namespace. The controller binds these roles there, and
+# nobody has them anywhere else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: gleipnir-owner}
+rules:
+  # Without "use" the base opens no session with a run.
+  - {apiGroups: [aviary.iraven.io], resources: [runs], verbs: [create, get, list, watch, patch, delete, use]}
+  - {apiGroups: [aviary.iraven.io], resources: [runaccesses], verbs: [create, get, list, delete]}
+  # The base lets a run name only a Secret that its creator may read.
+  - {apiGroups: [""], resources: [secrets], verbs: [create, get, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: gleipnir-owner-keys}
+rules:
+  - {apiGroups: [""], resources: [secrets], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: gleipnir-owner-token}
+rules:
+  - {apiGroups: [""], resources: [serviceaccounts/token], resourceNames: [owner], verbs: [create]}

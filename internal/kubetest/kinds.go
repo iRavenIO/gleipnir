@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// A path below /apis, or one of a Secret, is that of an object of another kind than the ConfigMap. The rules of a kind itself are not held here.
+// A path that is not one of ConfigMaps is that of an object of another kind. The rules of a kind itself are not held here.
 
 // Set puts an object where path says, as somebody else in the cluster does. A nil object is gone.
 func (s *Server) Set(path string, o map[string]any) {
@@ -130,10 +130,10 @@ func (s *Server) kinds(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// plural tells whether a path ends with the name of a kind in a namespace.
+// plural tells whether a path ends with the name of a kind, in a namespace or in none.
 func plural(path string) bool {
-	parts := strings.Split(path, "/")
-	return len(parts) == 7 && parts[4] == "namespaces"
+	parts := strings.Split(strings.Replace(path, "/api/", "/apis/core/", 1), "/")
+	return len(parts) == 5 || len(parts) == 7 && parts[4] == "namespaces"
 }
 
 func merge(into, change object) {

@@ -33,11 +33,13 @@ type Server struct {
 	mu      sync.Mutex
 	version int
 	objects map[string]object
+	// issued are the tokens of owners, with the namespace of each and its end.
+	issued map[string]issued
 }
 
 func New(t testing.TB, c clock.Clock) *Server {
 	t.Helper()
-	s := &Server{Clock: c, objects: map[string]object{}}
+	s := &Server{Clock: c, objects: map[string]object{}, issued: map[string]issued{}}
 	web := httptest.NewServer(s)
 	t.Cleanup(web.Close)
 	s.url = web.URL
@@ -70,11 +72,15 @@ func metaOf(o object) object { return o["metadata"].(object) }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer "+token {
-		fail(w, http.StatusUnauthorized, "Unauthorized")
+	if status, reason := s.may(r); status != http.StatusOK {
+		fail(w, status, reason)
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/apis/") || strings.Contains(r.URL.Path, "/secrets") {
+	if space, ok := ofToken(r.URL.Path); ok && r.Method == "POST" {
+		s.issue(w, space)
+		return
+	}
+	if !strings.Contains(r.URL.Path, "/configmaps") {
 		s.kinds(w, r)
 		return
 	}
