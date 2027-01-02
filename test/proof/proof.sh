@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The test bed: a cluster of kind with the programs of Aviary, the base of Gleipnir, built from its public source at the
-# commit in base.commit. It needs an arm64 machine with Docker, git, kubectl, helm and jq, and kind 0.24 or newer. It touches no cluster but the
+# commit in base.commit. It needs an arm64 machine with Docker, Go, git, kubectl, helm and jq, and kind 0.24 or newer. It touches no cluster but the
 # one that it makes. KEEP=yes leaves that one.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -90,7 +90,7 @@ jq -n --arg system "${image[system]}" --arg keeper "${image[keeper]}" --arg base
     clusterPolicy: {
       outsideTarget: $outside,
       levels: [{name: "container"}],
-      images: [{name: "base", reference: $base, for: ["command"], architectures: ["arm64"]}],
+      images: [{name: "standard", reference: $base, for: ["command"], architectures: ["arm64"]}],
       machine: {cpu: "500m", memory: "512Mi", disk: "1Gi"}},
     relay: {clientRanges: [$control]},
     core: {volume: {size: "5Gi"}}}' > "$work/values.json"
@@ -172,5 +172,22 @@ back running . 1
 
 say "The state goes back to the moment after the create"
 back created 'del(.status, .metadata.finalizers)' 2
+
+say "The work of the controller, from an assignment to a run"
+kubectl create namespace gleipnir
+kubectl create namespace owners
+kubectl apply -f ../../chart/crds -f controller/rights.yaml
+kubectl wait --for=condition=Established crd/assignments.gleipnir.iraven.io --timeout=60s
+kubectl -n gleipnir create token controller --duration=2h > "$work/token"
+kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$work/ca.crt"
+CLUSTER_SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" CLUSTER_CA="$work/ca.crt" \
+  CLUSTER_TOKEN="$work/token" go test -v -count=1 -timeout 30m -tags=proof ./controller
+kubectl -n owners get assignments.gleipnir.iraven.io,runs.aviary.iraven.io
+for _ in $(seq 60); do
+  left="$(kubectl get pods -A -l aviary.iraven.io/wall=machine --no-headers 2>/dev/null)"
+  [ -n "$left" ] || break
+  sleep 5
+done
+[ -z "$left" ] || fail "a box is left: $left"
 
 say "Done"

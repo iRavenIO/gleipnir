@@ -13,7 +13,8 @@ All Go code of Gleipnir except the program and the migrations. Go lets no other 
 | `store` | every SQL statement |
 | `placement` | which member has which run: the entries of the log, the state that they lead to, and who may write them |
 | `raftstore` | keeps the entries of the log, the term, the vote and the snapshots, as objects in the database of the cluster; it knows nothing of runs |
-| `kube` | reads and writes ConfigMaps through the API server of a cluster |
+| `kube` | reads and writes ConfigMaps, and objects of other kinds, through the API server of a cluster |
+| `controller` | the part that runs in a cluster: makes the run of the base from an assignment, and follows it to its end |
 | `files` | where the files of a run lie in the object store, and the pieces that hold its output |
 | `archive` | unpacks a folder that a caller sent, by its rules |
 | `result` | the state before the run, the patch, the named outputs |
@@ -29,6 +30,7 @@ All Go code of Gleipnir except the program and the migrations. Go lets no other 
 - What a leader does goes through `Store.fence` and `Store.led`: the statements that accept its term come first in the same write, and every other statement of that write asks whether they did.
 - The number of a placement is the round and the position of its entry in the log. The first placement of a run stands, and so does the first word about its end. The log holds no command, no folder and no key.
 - What is in the database of a cluster counts only when the head of `raftstore` names it, and every write of the head names the version that it replaces. After a write that nobody knows the end of, the process ends.
+- `controller.Work` keeps nothing in memory. Both objects of a run have a name that follows from its id, and a run whose object is gone is never made again.
 - Bytes go to the object store first and are noted in the tables after that.
 - An archive is hostile, and so is everything that a program leaves in its folder.
 - No command and no output goes into a log.

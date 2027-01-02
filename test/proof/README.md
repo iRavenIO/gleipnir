@@ -2,15 +2,16 @@
 
 `make proof` makes a cluster of [kind](https://kind.sigs.k8s.io) with three nodes, puts the programs of
 [Aviary](https://github.com/iRavenIO/aviary) on it, and runs work there. Aviary is the base of Gleipnir: its operator turns an
-object of the kind `Run` into pods. Nothing of Gleipnir runs here yet.
+object of the kind `Run` into pods. Of Gleipnir, the work of the controller runs here, as a test with the rights of a controller.
 
 | File | What it is |
 |---|---|
 | `base.commit` | The commit of Aviary that everything is built from. Another base is a change of this one line |
 | `kind.yaml` | The three nodes |
+| `controller/` | The test of the controller's work, and its rights |
 | `proof.sh` | Builds the images, installs the chart of Aviary and runs the tests |
 
-It needs an arm64 machine with Docker, git, kubectl, helm, jq, python3 and kind 0.24 or newer. It takes about nine minutes on the
+It needs an arm64 machine with Docker, Go, git, kubectl, helm, jq, python3 and kind 0.24 or newer. It takes about twelve minutes on the
 standard arm64 runner of GitHub, where the workflow "Proof" runs it for a change of this folder or by hand. `KEEP=yes` leaves the
 cluster. It opens connections to one public address, `1.1.1.1:443`, because Aviary proves before each run that a box does not reach the
 internet. `OUTSIDE` names another.
@@ -20,6 +21,7 @@ internet. `OUTSIDE` names another.
 1. The cluster enforces network policies. The chart of Aviary checks that before it installs anything, and stops when it is not so.
 2. A `Run` for `sh -c 'true'` ends as `completed`, had one box, and leaves no pod and no namespace.
 3. What happens when the state of a `Run` goes back.
+4. An `Assignment` ([`chart/crds`](../../chart/crds)) becomes a `Run` and gets its end: well, with a status, stopped, at its limit of time, and refused by name. Two copies that work by turns make one `Run`. Nothing of them is left.
 
 ## When the state of a run goes back
 

@@ -1,4 +1,4 @@
-// Package kubetest is for tests only: an API server that holds ConfigMaps, and pods whose way to it can fail.
+// Package kubetest is for tests only: an API server that holds ConfigMaps and objects of other kinds, and pods whose way to it can fail.
 package kubetest
 
 import (
@@ -72,6 +72,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if r.Header.Get("Authorization") != "Bearer "+token {
 		fail(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/apis/") {
+		s.kinds(w, r)
 		return
 	}
 	name, ok := strings.CutPrefix(r.URL.Path, "/api/v1/namespaces/test/configmaps")

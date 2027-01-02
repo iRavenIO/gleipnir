@@ -5,7 +5,7 @@ name: Proof
 on:
   workflow_dispatch:
   pull_request:
-    paths: [test/proof/**, .github/workflows/proof.yml]
+    paths: [test/proof/**, chart/**, internal/controller/**, internal/kube/**, .github/workflows/proof.yml]
 
 permissions:
   contents: read
