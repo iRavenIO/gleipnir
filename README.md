@@ -97,9 +97,10 @@ An administrator sets two settings:
 
 How a program calls the installation:
 
-- It sends its calls to the address of the installation, with any `Authorization` or none. The gateway puts the credential in its place. The variable `ODIN_TOKEN` has a placeholder, for a program that will not start without a token.
-- An S3 client signs with a pair that means nothing, such as `odin` and `odin`, and takes `<address>/muninn/s3`. The S3 door reads the credential and not the signature. It needs the Muninn that comes after 0.8.0.
-- The address has a name, `https`, and a certificate of a public authority: the gateway trusts no other.
+- It sends `Authorization: Bearer $ODIN_TOKEN` to the address of the installation. The variable holds a placeholder, and the gateway puts the credential in its place. A call with another `Authorization` is refused, and one without any goes on without a credential.
+- This address is all that the run reaches. One request has at most 1 GiB.
+- The address has a name, `https` on port 443, and a certificate of a public authority: the gateway trusts no other.
+- The S3 door of Muninn takes the same header in place of a signature, from the version after 0.8.0. The gateway refuses a client that signs its requests, as S3 clients do by themselves.
 - An administrator of the cluster writes `secrets: sealed` in the policy of Aviary. Its default refuses every key, and such a run then ends as `failed` with `not_offered`.
 - If the name leads to a private address, an administrator of the cluster opens this one name and port in the policy of Aviary, as `guardExceptions`. Every other private address stays closed.
 
