@@ -1,4 +1,4 @@
-// Package kube reads and writes the ConfigMaps of one namespace through the API server of a cluster.
+// Package kube reads and writes the ConfigMaps of one namespace, and objects of other kinds, through the API server of a cluster.
 package kube
 
 import (
@@ -142,6 +142,14 @@ func (c *Client) List(ctx context.Context, kind string) ([]Object, error) {
 }
 
 func (c *Client) call(ctx context.Context, method, name string, q url.Values, in, out any) error {
+	at := "/api/v1/namespaces/" + url.PathEscape(c.Namespace) + "/configmaps"
+	if name != "" {
+		at += "/" + url.PathEscape(name)
+	}
+	return c.send(ctx, method, at, q, in, out)
+}
+
+func (c *Client) send(ctx context.Context, method, at string, q url.Values, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -150,14 +158,10 @@ func (c *Client) call(ctx context.Context, method, name string, q url.Values, in
 		}
 		body = bytes.NewReader(b)
 	}
-	at := c.Server + "/api/v1/namespaces/" + url.PathEscape(c.Namespace) + "/configmaps"
-	if name != "" {
-		at += "/" + url.PathEscape(name)
-	}
 	if q != nil {
 		at += "?" + q.Encode()
 	}
-	r, err := http.NewRequestWithContext(ctx, method, at, body)
+	r, err := http.NewRequestWithContext(ctx, method, c.Server+at, body)
 	if err != nil {
 		return err
 	}
@@ -167,6 +171,9 @@ func (c *Client) call(ctx context.Context, method, name string, q url.Values, in
 	}
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("Content-Type", "application/json")
+	if method == "PATCH" {
+		r.Header.Set("Content-Type", "application/merge-patch+json")
+	}
 	r.Header.Set("Accept", "application/json")
 	if q != nil {
 		r.Header.Set("Accept", "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1,application/json")
