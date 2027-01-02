@@ -22,10 +22,10 @@ spec:
       securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: controller
-          image: IMAGE
+          image: "@IMAGE@"
           args: [controller]
           env:
-            - {name: GLEIPNIR_URL, value: "URL"}
+            - {name: GLEIPNIR_URL, value: "@URL@"}
             - {name: GLEIPNIR_JOIN_WORD_FILE, value: /installation/word}
             - {name: GLEIPNIR_CORE_KEYS, value: "proof-key-of-the-core-of-this-cluster"}
             - {name: GLEIPNIR_RUNS_NAMESPACE, value: owners}

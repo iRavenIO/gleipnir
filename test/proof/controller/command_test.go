@@ -308,7 +308,7 @@ func TestCommand(t *testing.T) {
 	kubectl(t, string(secret), "apply", "-f", "-")
 	manifest, err := os.ReadFile("command.yaml")
 	require.NoError(t, err)
-	kubectl(t, strings.NewReplacer("IMAGE", os.Getenv("CONTROLLER_IMAGE"), "URL", i.url).Replace(string(manifest)), "apply", "-f", "-")
+	kubectl(t, strings.NewReplacer("@IMAGE@", os.Getenv("CONTROLLER_IMAGE"), "@URL@", i.url).Replace(string(manifest)), "apply", "-f", "-")
 	seen := watch(t)
 
 	// The join, and the confirmation by an administrator who compares the fingerprint.
