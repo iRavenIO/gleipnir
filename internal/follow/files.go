@@ -12,6 +12,7 @@ import (
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
+	"github.com/iRavenIO/gleipnir/internal/output"
 	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/logx"
@@ -168,7 +169,7 @@ type saying struct {
 	last  time.Time
 }
 
-func (s *saying) due() bool { return len(s.waiting) > 0 && time.Since(s.last) >= spread(s.made) }
+func (s *saying) due() bool { return len(s.waiting) > 0 && time.Since(s.last) >= output.Spread(s.made) }
 
 func bytesOf(events []domain.Event) (n int64) {
 	for _, e := range events {
@@ -192,7 +193,7 @@ func (s *saying) giveUp() {
 // next writes one object, if the run is still placed here.
 func (s *saying) next(ctx context.Context) error {
 	if s.object == nil {
-		s.object = oneObject(s.waiting)
+		s.object = output.OneObject(s.waiting)
 		for i := range s.object {
 			s.object[i].Position = s.t.position + int64(i) + 1
 		}
@@ -359,7 +360,7 @@ func (m *Member) moveOnce(ctx context.Context) (more bool, err error) {
 	of := files.Of(run.ID)
 	size := int64(0)
 	for i, e := range events {
-		if size += max(e.Bytes, int64(len(e.Data))); i > 0 && size > objectBytes {
+		if size += max(e.Bytes, int64(len(e.Data))); i > 0 && size > output.ObjectBytes {
 			events = events[:i]
 			break
 		}

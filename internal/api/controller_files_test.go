@@ -32,6 +32,8 @@ type core struct {
 	// fail lets the next calls fail, and unknown lets the core not know the run yet.
 	fail, unknown int
 	stop          context.CancelFunc
+	// program is what the run writes. Without one, its output is over at once.
+	program *writer
 }
 
 func (c *core) call(id string) (func(), error) {

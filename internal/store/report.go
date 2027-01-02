@@ -13,6 +13,8 @@ import (
 type Report struct {
 	On domain.Placement
 	To domain.State
+	// Output is the position of the last output that is kept, or zero.
+	Output int64
 	// Cause is for an end, and ExitStatus for one after a command that ended by itself.
 	Cause      string
 	ExitStatus *int64
@@ -73,6 +75,9 @@ func (s *Store) Report(ctx context.Context, r Report) (stop string, err error) {
 		m := Move{Run: r.On.Run, From: from, To: r.step(from), On: r.On, Position: 1}
 		if n := len(l.Marks); n > 0 {
 			m.Position = l.Marks[n-1].Position + 1
+		}
+		if from == domain.Running {
+			m.Position = max(m.Position, r.Output+1)
 		}
 		if m.To.Ended() {
 			m.Cause, m.ExitStatus = r.Cause, r.ExitStatus

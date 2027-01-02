@@ -34,6 +34,8 @@ type kept struct {
 	Data     []byte `json:"data,omitempty"`
 	Bytes    int64  `json:"bytes,omitempty"`
 	Block    bool   `json:"block,omitempty"`
+	// Upto is missing for a run outside a cluster.
+	Upto [2]int64 `json:"upto,omitzero"`
 }
 
 // PutPiece keeps events as one piece. There is at least one.
@@ -44,7 +46,7 @@ func PutPiece(ctx context.Context, s Store, folder string, events []domain.Event
 func putPiece(ctx context.Context, s Store, key string, events []domain.Event) error {
 	out := make([]kept, len(events))
 	for i, e := range events {
-		out[i] = kept{e.Position, e.At, e.Type, e.Stream, e.Data, e.Bytes, e.Block}
+		out[i] = kept{e.Position, e.At, e.Type, e.Stream, e.Data, e.Bytes, e.Block, e.Upto}
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
@@ -69,7 +71,7 @@ func getPiece(ctx context.Context, s Store, key string) ([]domain.Event, error) 
 	}
 	out := make([]domain.Event, len(in))
 	for i, e := range in {
-		out[i] = domain.Event{Position: e.Position, At: e.At, Type: e.Type, Stream: e.Stream, Data: e.Data, Bytes: e.Bytes, Block: e.Block}
+		out[i] = domain.Event{Position: e.Position, At: e.At, Type: e.Type, Stream: e.Stream, Data: e.Data, Bytes: e.Bytes, Block: e.Block, Upto: e.Upto}
 	}
 	return out, nil
 }
@@ -143,16 +145,34 @@ func page(out, more []domain.Event, after int64, limit int) []domain.Event {
 }
 
 // LastPosition is that of the last output in a folder of pieces, or zero.
-func LastPosition(ctx context.Context, s Store, folder string) (n int64, err error) {
-	for key := ""; ; {
+func LastPosition(ctx context.Context, s Store, folder string) (int64, error) {
+	_, n, err := lastPiece(ctx, s, folder)
+	return n, err
+}
+
+// Last is the last output in a folder of pieces. Without any, its position is zero.
+func Last(ctx context.Context, s Store, folder string) (domain.Event, error) {
+	key, n, err := lastPiece(ctx, s, folder)
+	if err != nil || n == 0 {
+		return domain.Event{}, err
+	}
+	events, err := getPiece(ctx, s, key)
+	if err != nil {
+		return domain.Event{}, err
+	}
+	return events[len(events)-1], nil
+}
+
+func lastPiece(ctx context.Context, s Store, folder string) (key string, n int64, err error) {
+	for {
 		found, err := s.List(ctx, folder, key)
 		if err != nil || len(found) == 0 {
-			return n, err
+			return key, n, err
 		}
 		key = found[len(found)-1].Key
 		last, _, _ := strings.Cut(strings.TrimPrefix(key, folder), "-")
 		if n, err = strconv.ParseInt(last, 10, 64); err != nil {
-			return 0, err
+			return "", 0, err
 		}
 	}
 }

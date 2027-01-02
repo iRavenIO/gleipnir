@@ -104,7 +104,7 @@ func (s *speaker) run(ctx context.Context) error {
 		name := "system:serviceaccount:" + s.kube.Namespace + ":" + s.account()
 		bulk := *s.web
 		bulk.Timeout = 15 * time.Minute
-		files := &controller.Files{Kube: s.kube, API: &controller.Installation{Address: at, HTTP: &bulk}, Base: session.Client,
+		files := &controller.Files{Kube: s.kube, API: &controller.Installation{Address: at, HTTP: &bulk}, Base: session,
 			PublicKey: session.PublicKey, Name: name, Dir: s.env("GLEIPNIR_FILES_DIR"), Pause: 5 * time.Second}
 		if err := files.Start(ctx); err != nil {
 			return fmt.Errorf("GLEIPNIR_FILES_DIR: %w", err)

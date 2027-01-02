@@ -238,6 +238,56 @@ func (i *Installation) resultWhole(ctx context.Context, run, number string, part
 	return i.call(ctx, "POST", at(run, number, "result/"+strconv.Itoa(part)), map[string]any{"bytes": size, "sha384": sha384}, nil)
 }
 
+// mostRuns is how many runs one call for events has at most.
+const mostRuns = 1000
+
+// toldRun is output of a run behind After events, which stand for Stdout and Stderr bytes. Without events it asks what is kept.
+type toldRun struct {
+	Run    string      `json:"run"`
+	Number string      `json:"number"`
+	After  int64       `json:"after"`
+	Stdout int64       `json:"stdout"`
+	Stderr int64       `json:"stderr"`
+	Events []toldEvent `json:"events,omitempty"`
+}
+
+type toldEvent struct {
+	At     int64  `json:"at"`
+	Type   string `json:"type"`
+	Stream string `json:"stream"`
+	Data   []byte `json:"data,omitempty"`
+	Bytes  int64  `json:"bytes,omitempty"`
+	Block  bool   `json:"block,omitempty"`
+}
+
+type keptRun struct {
+	Run    string `json:"run"`
+	Number string `json:"number"`
+	Kept   int64  `json:"kept"`
+	Stdout int64  `json:"stdout"`
+	Stderr int64  `json:"stderr"`
+	Over   bool   `json:"over"`
+}
+
+// events brings output of runs, and gives what is kept of each, in the same order.
+func (i *Installation) events(ctx context.Context, runs []toldRun) ([]keptRun, error) {
+	var out struct {
+		Runs []keptRun `json:"runs"`
+	}
+	if err := i.call(ctx, "POST", "events", map[string]any{"runs": runs}, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Runs) != len(runs) {
+		return nil, errBroke
+	}
+	for n, r := range out.Runs {
+		if t := runs[n]; r.Run != t.Run || r.Number != t.Number || !r.Over && len(t.Events) > 0 && r.Kept != t.After+int64(len(t.Events)) {
+			return nil, errBroke
+		}
+	}
+	return out.Runs, nil
+}
+
 func (i *Installation) started(ctx context.Context, run, number string) error {
 	return i.call(ctx, "POST", at(run, number, "started"), nil, nil)
 }

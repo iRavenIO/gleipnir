@@ -33,6 +33,9 @@ type Carrier interface {
 	Bring(a Assignment, uid, id string)
 	// Result brings the result of a run that ended to the installation. lost says what of it is not kept.
 	Result(a Assignment, uid, id string) (lost string, done bool)
+	// Output brings the output of a run to the installation while it runs, and over says that it has ended. It is done when the
+	// installation has all. lost says what of it is not kept.
+	Output(a Assignment, uid, id string, over bool) (lost string, done bool)
 	// Stop asks the base to end the program of a run and to keep its result. failed: it does not.
 	Stop(a Assignment, uid, id string) (failed bool)
 	// Forget ends all work for a run.
@@ -145,12 +148,14 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 			return w.end(ctx, a, *end)
 		}
 		lost, done := w.Files.Result(a, r.Meta.UID, r.Status.ID)
-		if !done {
+		lostOutput, told := w.Files.Output(a, r.Meta.UID, r.Status.ID, true)
+		if !done || !told {
 			return a, nil
 		}
-		if end.Cause += lost; lost != "" && end.State == domain.Completed {
+		if lost != "" && end.State == domain.Completed {
 			end.State = domain.Failed
 		}
+		end.Cause += lost + lostOutput
 		return w.end(ctx, a, *end)
 	}
 	next := a.Status
@@ -171,6 +176,9 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 	if next != a.Status {
 		// The cause is kept before the run is touched.
 		return w.say(ctx, a, next)
+	}
+	if w.Files != nil && r.Status.ID != "" {
+		w.Files.Output(a, r.Meta.UID, r.Status.ID, false)
 	}
 	if a.Spec.Folder != nil && next.Ending == "" && r.Status.State == "waiting" {
 		w.Files.Bring(a, r.Meta.UID, r.Status.ID)

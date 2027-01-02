@@ -8,6 +8,7 @@ import (
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
+	"github.com/iRavenIO/gleipnir/internal/output"
 	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/result"
 	"github.com/iRavenIO/gleipnir/internal/store"
@@ -18,17 +19,6 @@ const (
 	flushEvery = 200 * time.Millisecond
 	tryAgain   = time.Second
 )
-
-// spread is the time between two objects of a run that made n of them, so that a long run does not make very many.
-func spread(n int) time.Duration {
-	switch {
-	case n < 100:
-		return flushEvery
-	case n < 1000:
-		return time.Second
-	}
-	return 5 * time.Second
-}
 
 // trip is one run on its way.
 type trip struct {
@@ -80,8 +70,8 @@ func (m *Member) follow(ctx context.Context, t *trip) {
 		_ = t.finish(ctx, domain.Interrupted, t.sentence(why))
 		return
 	}
-	out := &output{now: func() int64 { return m.Store.Clock.Now().UnixMilli() }}
-	job := place.Job{Run: t.run.ID, Image: t.run.Image, Command: t.run.Command, Output: out.write}
+	out := &output.Buffer{Now: func() int64 { return m.Store.Clock.Now().UnixMilli() }}
+	job := place.Job{Run: t.run.ID, Image: t.run.Image, Command: t.run.Command, Output: out.Write}
 	if t.run.Inputs.Workspace != nil {
 		job.Workspace = t.workspace
 	}
@@ -98,7 +88,7 @@ func (m *Member) follow(ctx context.Context, t *trip) {
 	t.watch(ctx, work, out)
 }
 
-func (t *trip) watch(ctx context.Context, work place.Work, out *output) {
+func (t *trip) watch(ctx context.Context, work place.Work, out *output.Buffer) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	limit := time.AfterFunc(time.Duration(t.run.Limits.TimeSeconds)*time.Second, func() { cancel(errTime) })
@@ -119,7 +109,7 @@ func (t *trip) watch(ctx context.Context, work place.Work, out *output) {
 	for ended := false; !ended; {
 		select {
 		case <-tick.C:
-			say.waiting = append(say.waiting, out.take(false)...)
+			say.waiting = append(say.waiting, out.Take(false)...)
 			if !say.due() {
 				continue
 			}
@@ -135,7 +125,7 @@ func (t *trip) watch(ctx context.Context, work place.Work, out *output) {
 	}
 	limit.Stop()
 	why := context.Cause(ctx)
-	say.waiting = append(say.waiting, out.take(true)...)
+	say.waiting = append(say.waiting, out.Take(true)...)
 	for until := time.Now().Add(t.m.OutputIn); len(say.waiting) > 0; {
 		err := t.write(ctx, say.next)
 		if errors.Is(err, errFiles) {
@@ -152,7 +142,7 @@ func (t *trip) watch(ctx context.Context, work place.Work, out *output) {
 			break
 		}
 	}
-	t.leftOut = out.left()
+	t.leftOut = out.Left()
 	say.giveUp()
 	if t.move(ctx, domain.Ending, "") != nil {
 		return

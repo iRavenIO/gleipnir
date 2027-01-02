@@ -58,3 +58,23 @@ func OpenSession(ctx context.Context, k *kube.Client, identity []byte) (*Session
 	}
 	return &Session{Client: c, PublicKey: public, Pin: pin}, nil
 }
+
+// Program is part of Base.
+func (s *Session) Program(ctx context.Context, id string, stdout, stderr uint64) (Program, error) {
+	t, err := s.OpenTerminal(ctx, id, "main", stdout, stderr)
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// Wrote is part of Base.
+func (s *Session) Wrote(ctx context.Context, id string) (bytes [2]int64, known bool, err error) {
+	err = s.Events(ctx, id, 0, func(e client.Event) error {
+		if n, found := wrote(e.Data); e.Kind == "record" && found {
+			bytes, known = n, true
+		}
+		return nil
+	})
+	return bytes, known, err
+}

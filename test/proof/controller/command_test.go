@@ -18,7 +18,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -28,6 +30,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +70,8 @@ type installation struct {
 	person string
 	key    ed25519.PrivateKey
 	list   members.List
+	// away cuts every call of a member.
+	away atomic.Bool
 }
 
 type usual struct{}
@@ -107,7 +112,12 @@ func open(t *testing.T, address string) (*installation, string) {
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, IPAddresses: []net.IP{net.ParseIP(address)}}
 	der, err := x509.CreateCertificate(rand.Reader, about, about, own.Public(), own)
 	require.NoError(t, err)
-	web := httptest.NewUnstartedServer(rt.Public())
+	web := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i.away.Load() && strings.HasPrefix(r.URL.Path, "/gleipnir/member/") {
+			panic(http.ErrAbortHandler)
+		}
+		rt.Public().ServeHTTP(w, r)
+	}))
 	_ = web.Listener.Close()
 	web.Listener, err = net.Listen("tcp", net.JoinHostPort(address, "0"))
 	require.NoError(t, err)
@@ -197,6 +207,33 @@ func (i *installation) fetch(path string) []byte {
 }
 
 // states counts the runs by their state.
+// output joins the output of a run, with the sizes of its gaps. A position that is missing or double fails.
+func (i *installation) output(run string) (out map[string]string, gaps []int) {
+	i.t.Helper()
+	out = map[string]string{}
+	for after := 0; ; {
+		status, page := i.call("GET", fmt.Sprintf("runs/%s/events?limit=100&after=%d", run, after), nil)
+		require.Equal(i.t, 200, status, page)
+		events := page["events"].([]any)
+		if len(events) == 0 {
+			return out, gaps
+		}
+		for _, one := range events {
+			e := one.(map[string]any)
+			after++
+			require.EqualValues(i.t, after, e["position"])
+			switch e["type"] {
+			case "output":
+				b, err := base64.StdEncoding.DecodeString(e["data"].(string))
+				require.NoError(i.t, err)
+				out[e["stream"].(string)] += string(b)
+			case "gap":
+				gaps = append(gaps, int(e["bytes"].(float64)))
+			}
+		}
+	}
+}
+
 func (i *installation) states(of []string) map[string]int {
 	i.t.Helper()
 	marks, args := strings.TrimSuffix(strings.Repeat("?,", len(of)), ","), []any{}
@@ -354,7 +391,7 @@ func TestCommand(t *testing.T) {
 
 	t.Run("100 runs and 10 kills", func(t *testing.T) {
 		began := time.Now()
-		runs := i.ask(100, "sh", "-c", "sleep 1")
+		runs := i.ask(100, "sh", "-c", "sleep 1; echo done")
 		var killed []string
 		next := 5
 		i.until("the end of 100 runs", 35*time.Minute, func() bool {
@@ -376,7 +413,71 @@ func TestCommand(t *testing.T) {
 		require.Equal(t, 100, placed)
 		require.NoError(t, i.store.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT COUNT(*) FROM gleipnir_results WHERE number = 0"}, &placed))
 		require.Equal(t, 100, placed, "each run has its patch")
-		t.Logf("100 runs in %s", time.Since(began).Round(time.Second))
+		// A program that ends while no controller is there leaves the size of its output in the log of its run.
+		whole := 0
+		for _, run := range runs {
+			out, gaps := i.output(run)
+			if gaps == nil {
+				whole++
+				require.Equal(t, map[string]string{"stdout": "done\n"}, out)
+				continue
+			}
+			require.Empty(t, out)
+			require.Equal(t, []int{5}, gaps)
+		}
+		t.Logf("100 runs in %s, the output of %d is whole", time.Since(began).Round(time.Second), whole)
+	})
+
+	t.Run("100 quick programs", func(t *testing.T) {
+		began := time.Now()
+		runs := i.ask(100, "sh", "-c", "echo hello; echo problem >&2")
+		i.until("their end", 30*time.Minute, func() bool { return i.states(runs)[string(domain.Completed)] == 100 })
+		whole := 0
+		for _, run := range runs {
+			if out, gaps := i.output(run); gaps == nil && maps.Equal(out, map[string]string{"stdout": "hello\n", "stderr": "problem\n"}) {
+				whole++
+			}
+		}
+		t.Logf("100 quick programs in %s", time.Since(began).Round(time.Second))
+		require.Equal(t, 100, whole)
+	})
+
+	t.Run("the installation is away for five minutes, and the controller dies twice", func(t *testing.T) {
+		run := i.ask(1, "sh", "-c", "i=0; while [ $i -lt 4000 ]; do echo line $i; i=$((i+1)); sleep 0.1; done")
+		i.until("its first lines", 4*time.Minute, func() bool { out, _ := i.output(run[0]); return out["stdout"] != "" })
+		i.away.Store(true)
+		time.Sleep(5 * time.Minute)
+		i.away.Store(false)
+		for range 2 {
+			require.NotEmpty(t, kill(t))
+			time.Sleep(20 * time.Second)
+		}
+		i.until("its end", 8*time.Minute, func() bool { return i.states(run)[string(domain.Completed)] == 1 })
+		var want strings.Builder
+		for n := range 4000 {
+			fmt.Fprintf(&want, "line %d\n", n)
+		}
+		out, gaps := i.output(run[0])
+		require.Empty(t, gaps)
+		require.Equal(t, map[string]string{"stdout": want.String()}, out)
+		seen.once(t, run)
+	})
+
+	t.Run("an image that cannot be pulled", func(t *testing.T) {
+		was := kubectl(t, "", "get", "clusterpolicy", "aviary", "-o", "jsonpath={.spec.images[0].reference}")
+		set := func(reference string) {
+			patch, err := json.Marshal([]map[string]string{{"op": "replace", "path": "/spec/images/0/reference", "value": reference}})
+			require.NoError(t, err)
+			kubectl(t, "", "patch", "clusterpolicy", "aviary", "--type=json", "-p", string(patch))
+		}
+		name, _, _ := strings.Cut(was, "@")
+		set(name + "@sha256:" + strings.Repeat("0", 64))
+		defer set(was)
+		run := i.ask(1, "true")
+		i.until("its end", 15*time.Minute, func() bool { return i.states(run)[string(domain.Failed)] == 1 })
+		_, out := i.call("GET", "runs/"+run[0], nil)
+		t.Log(out["cause"])
+		require.Contains(t, out["cause"], "image")
 	})
 
 	t.Run("a stop", func(t *testing.T) {

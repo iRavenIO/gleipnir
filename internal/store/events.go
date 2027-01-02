@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/odin/pkg/rq"
@@ -57,6 +58,43 @@ func (s *Store) Log(ctx context.Context, run string) (domain.Log, error) {
 		l.Marks = append(l.Marks, e)
 	}
 	return l, nil
+}
+
+// Writing is a run whose output a member brings.
+type Writing struct {
+	State domain.State
+	// Began is the position of the event that it runs, or zero while it does not.
+	Began int64
+}
+
+// Writing gives the runs of those that the member has under these numbers and that have not ended.
+func (s *Store) Writing(ctx context.Context, member string, on []domain.Placement) (map[string]Writing, error) {
+	out := map[string]Writing{}
+	if len(on) == 0 {
+		return out, nil
+	}
+	args := []any{s.Tenant, member, string(domain.Placed)}
+	for _, p := range on {
+		args = append(args, p.Run, p.Number.Round, p.Number.Position)
+	}
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT r.id, r.state, COALESCE((SELECT json_extract(value, '$.position') FROM json_each(r.marks)" +
+		" WHERE json_extract(value, '$.state') = 'running' ORDER BY key LIMIT 1), 0)" +
+		" FROM gleipnir_runs r JOIN gleipnir_placements p ON p.tenant_id = r.tenant_id AND p.run_id = r.id" +
+		" WHERE r.tenant_id = ? AND p.member_id = ? AND p.state = ? AND p.needs_at IS NOT NULL AND r.state NOT IN " + ended +
+		" AND (p.run_id, p.round, p.position) IN (VALUES " + strings.TrimSuffix(strings.Repeat("(?, ?, ?), ", len(on)), ", ") + ")", Args: args})
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, state string
+		var w Writing
+		if err := rows.Scan(&id, &state, &w.Began); err != nil {
+			return nil, err
+		}
+		w.State = domain.State(state)
+		out[id] = w
+	}
+	return out, nil
 }
 
 // Unmoved gives output that an older release kept in rows: the first events of one run, or none.
