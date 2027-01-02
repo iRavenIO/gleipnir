@@ -71,6 +71,7 @@ func until(t *testing.T, run string, state controller.State, copies ...*controll
 	}
 }
 
+// TestAssignment does the steps itself, so it runs while no copy of the command is there.
 func TestAssignment(t *testing.T) {
 	w := work(t)
 	t.Run("ends well", func(t *testing.T) {
