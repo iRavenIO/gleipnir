@@ -147,7 +147,10 @@ type baseRunState struct {
 	ID        string     `json:"id"`
 	State     string     `json:"state"`
 	StartedAt *time.Time `json:"startedAt"`
-	End       *struct {
+	Image     struct {
+		Name string `json:"name"`
+	} `json:"image"`
+	End *struct {
 		Reason     string `json:"reason"`
 		ExitStatus *int64 `json:"exitStatus"`
 		Signal     string `json:"signal"`

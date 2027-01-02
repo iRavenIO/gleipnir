@@ -78,3 +78,12 @@ func (s *Session) Wrote(ctx context.Context, id string) (bytes [2]int64, known b
 	})
 	return bytes, known, err
 }
+
+// Began is part of Base.
+func (s *Session) Began(ctx context.Context, id string) (began bool, err error) {
+	err = s.Events(ctx, id, 0, func(e client.Event) error {
+		began = began || e.Kind == "record" && ofProgram(e.Data)
+		return nil
+	})
+	return began, err
+}
