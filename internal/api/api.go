@@ -64,15 +64,17 @@ func (h *Handlers) Routes(rt *authz.Router) {
 	// A controller is no caller of Odin: it shows a word, and later the key it got for it.
 	rt.Handle("POST /gleipnir/member/v1/join", h.join, authz.Rule{AllowAnonymous: true})
 	for pattern, handler := range map[string]func(http.ResponseWriter, *http.Request) error{
-		"POST /gleipnir/member/v1/call":                                   h.memberCall,
-		"POST /gleipnir/member/v1/take":                                   h.takeRuns,
-		"POST /gleipnir/member/v1/placed":                                 h.placed,
-		"POST /gleipnir/member/v1/went_back":                              h.wentBack,
-		"POST /gleipnir/member/v1/restored":                               h.restored,
-		"GET /gleipnir/member/v1/runs/{id}/{number}/needs":                h.needs,
-		"GET /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}": h.folderPiece,
-		"POST /gleipnir/member/v1/runs/{id}/{number}/started":             h.started,
-		"POST /gleipnir/member/v1/runs/{id}/{number}/state":               h.report,
+		"POST /gleipnir/member/v1/call":                                       h.memberCall,
+		"POST /gleipnir/member/v1/take":                                       h.takeRuns,
+		"POST /gleipnir/member/v1/placed":                                     h.placed,
+		"POST /gleipnir/member/v1/went_back":                                  h.wentBack,
+		"POST /gleipnir/member/v1/restored":                                   h.restored,
+		"GET /gleipnir/member/v1/runs/{id}/{number}/needs":                    h.needs,
+		"GET /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}":     h.folderPiece,
+		"POST /gleipnir/member/v1/runs/{id}/{number}/started":                 h.started,
+		"POST /gleipnir/member/v1/runs/{id}/{number}/state":                   h.report,
+		"PUT /gleipnir/member/v1/runs/{id}/{number}/result/{part}/{position}": h.resultPiece,
+		"POST /gleipnir/member/v1/runs/{id}/{number}/result/{part}":           h.resultWhole,
 	} {
 		// All runs of a cluster come from one address, and each needs several calls.
 		rt.Handle(pattern, handler, authz.Rule{AllowAnonymous: true}, httpx.Rate("member", memberRate))

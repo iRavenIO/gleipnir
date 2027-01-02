@@ -14,6 +14,7 @@ POST /gleipnir/member/v1/call fetchMemberChanges
 POST /gleipnir/member/v1/join joinAsMember
 POST /gleipnir/member/v1/placed reportPlacements
 POST /gleipnir/member/v1/restored reportRestored
+POST /gleipnir/member/v1/runs/{id}/{number}/result/{part} completePlacedRunResult
 POST /gleipnir/member/v1/runs/{id}/{number}/started reportRunStarted
 POST /gleipnir/member/v1/runs/{id}/{number}/state reportRunState
 POST /gleipnir/member/v1/take takeRuns
@@ -21,4 +22,5 @@ POST /gleipnir/member/v1/went_back reportWentBack
 POST /gleipnir/v1/members/words createMemberWord
 POST /gleipnir/v1/runs createRun
 POST /gleipnir/v1/runs/{id}/stop stopRun
+PUT /gleipnir/member/v1/runs/{id}/{number}/result/{part}/{position} putPlacedRunResultPiece
 PUT /gleipnir/v1/runs/{id}/inputs/{input} putRunInput

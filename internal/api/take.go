@@ -322,7 +322,7 @@ func (h *Handlers) needs(w http.ResponseWriter, r *http.Request) error {
 // folderPiece sends one piece of the folder to the member that fetched the needs, also after it made the run, since the
 // folder goes into a run that is there.
 func (h *Handlers) folderPiece(w http.ResponseWriter, r *http.Request) error {
-	p, err := h.held(r)
+	p, _, err := h.had(r)
 	if err != nil {
 		return err
 	}

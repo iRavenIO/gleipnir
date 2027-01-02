@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
@@ -56,6 +57,37 @@ func (s *Store) KeepResult(ctx context.Context, on domain.Placement, parts []dom
 		return err
 	}
 	return s.holds(ctx, on, domain.Ending)
+}
+
+// KeepPart notes one part of the result of a run, before its member tells the end. Its bytes are in the object store already. The first one under
+// a number stands. It answers ErrNotPlaced when the run is not placed so, or has ended.
+func (s *Store) KeepPart(ctx context.Context, on domain.Placement, p domain.ResultPart) error {
+	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO gleipnir_results (run_id, number, name, bytes, sha384, created_at)" +
+		" SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM gleipnir_runs WHERE tenant_id = ? AND id = ? AND state NOT IN " + ended + ") AND " + under +
+		" ON CONFLICT DO NOTHING",
+		Args: append([]any{on.Run, p.Number, p.Name, p.Bytes, p.SHA384, s.now(), s.Tenant, on.Run}, s.number(on)...)}); err != nil {
+		return err
+	}
+	kept, err := s.Result(ctx, on.Run)
+	if err == nil && !slices.Contains(kept, p) {
+		err = ErrNotPlaced
+	}
+	return err
+}
+
+// HeldRun gives a run to the member that Holds it.
+func (s *Store) HeldRun(ctx context.Context, p domain.Placement) (domain.Run, error) {
+	if err := s.Holds(ctx, p); err != nil {
+		return domain.Run{}, err
+	}
+	found, err := s.runs(ctx, rq.Weak, " WHERE tenant_id = ? AND id = ?", s.Tenant, p.Run)
+	if err == nil && len(found) != 1 {
+		err = ErrNotPlaced
+	}
+	if err != nil {
+		return domain.Run{}, err
+	}
+	return found[0], nil
 }
 
 // Result lists the parts of the result of a run, the patch first.
