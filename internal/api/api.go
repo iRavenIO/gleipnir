@@ -73,6 +73,7 @@ func (h *Handlers) Routes(rt *authz.Router) {
 		"POST /gleipnir/member/v1/placed":                                     h.placed,
 		"POST /gleipnir/member/v1/went_back":                                  h.wentBack,
 		"POST /gleipnir/member/v1/restored":                                   h.restored,
+		"POST /gleipnir/member/v1/events":                                     h.memberEvents,
 		"GET /gleipnir/member/v1/runs/{id}/{number}/needs":                    h.needs,
 		"GET /gleipnir/member/v1/runs/{id}/{number}/workspace/{position}":     h.folderPiece,
 		"POST /gleipnir/member/v1/runs/{id}/{number}/started":                 h.started,

@@ -11,6 +11,7 @@ GET /gleipnir/v1/runs/{id}/result/{path} getRunResultFile
 PATCH /gleipnir/v1/members changeMembers
 PATCH /gleipnir/v1/members/{id} changeMember
 POST /gleipnir/member/v1/call fetchMemberChanges
+POST /gleipnir/member/v1/events reportRunOutput
 POST /gleipnir/member/v1/join joinAsMember
 POST /gleipnir/member/v1/placed reportPlacements
 POST /gleipnir/member/v1/restored reportRestored

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/iRavenIO/aviary/go/client"
@@ -50,6 +51,10 @@ type Base interface {
 	Result(ctx context.Context, id string) (client.Result, error)
 	FetchPart(ctx context.Context, id string, part client.Part, to string) error
 	Stop(ctx context.Context, id string) (client.Run, error)
+	// Program attaches to the program of a run, behind so many bytes of its output and of its error output.
+	Program(ctx context.Context, id string, stdout, stderr uint64) (Program, error)
+	// Wrote reads in the log of a run that ended how many bytes its program wrote to each stream, if the log says so.
+	Wrote(ctx context.Context, id string) (bytes [2]int64, known bool, err error)
 }
 
 // Files is the Carrier of a cluster. What it holds is gone with the process: the next one fetches and sends again, and both ends
@@ -68,8 +73,10 @@ type Files struct {
 
 	life context.Context
 	gate chan struct{}
-	mu   sync.Mutex
-	runs map[string]*carried
+	// waiting is how many bytes of output wait for the installation.
+	waiting atomic.Int64
+	mu      sync.Mutex
+	runs    map[string]*carried
 }
 
 // Start empties the folder of what an earlier process left. All work ends with ctx.
@@ -84,6 +91,7 @@ func (f *Files) Start(ctx context.Context) error {
 		}
 	}
 	f.life, f.gate, f.runs = ctx, make(chan struct{}, atOnce), map[string]*carried{}
+	go f.tell(ctx)
 	return nil
 }
 
@@ -94,6 +102,9 @@ type carried struct {
 	jobs   map[string]*job
 	folder BaseFolder
 	lost   string
+	saying *saying
+	// over says that the run of the base has ended.
+	over bool
 	// opened is when the run was opened for the key last.
 	mu     sync.Mutex
 	opened time.Time

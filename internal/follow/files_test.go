@@ -15,6 +15,7 @@ import (
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
+	"github.com/iRavenIO/gleipnir/internal/output"
 	"github.com/iRavenIO/gleipnir/internal/result"
 	"github.com/iRavenIO/odin/pkg/testkit"
 )
@@ -152,7 +153,7 @@ func TestFollow_ObjectStoreAway_LeavesAGap(t *testing.T) {
 	f := b.member("cpy_a")
 	f.OutputIn = 10 * time.Millisecond
 	b.run(f)
-	id := b.queue(3600, "say", strconv.Itoa(first+block+7))
+	id := b.queue(3600, "say", strconv.Itoa(output.First+output.Block+7))
 	end, _ := b.ended(id)
 	require.Equal(t, domain.Completed, end, "the empty patch needs no object")
 	b.files.Down(false)
@@ -164,7 +165,7 @@ func TestFollow_ObjectStoreAway_LeavesAGap(t *testing.T) {
 		require.Equal(t, domain.EventGap, e.Type)
 		gap += e.Bytes
 	}
-	require.EqualValues(t, first+block+7, gap)
+	require.EqualValues(t, output.First+output.Block+7, gap)
 }
 
 // The object store keeps output, and its answers are lost. Whoever read that output finds the end
@@ -236,7 +237,7 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	b.store.Clock = clk
 	f := b.member("cpy_a")
 	stop := b.run(f)
-	id := b.create(domain.Run{Command: []string{"say", strconv.Itoa(first + 9)}, Outputs: []string{"report"}})
+	id := b.create(domain.Run{Command: []string{"say", strconv.Itoa(output.First + 9)}, Outputs: []string{"report"}})
 	b.ended(id)
 	stop()
 	keys := b.files.Keys()
@@ -260,7 +261,7 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	for _, e := range events {
 		said += len(e.Data)
 	}
-	require.Equal(t, first, said, "the first output stays")
+	require.Equal(t, output.First, said, "the first output stays")
 	require.Equal(t, domain.EventGap, events[len(events)-3].Type)
 	require.EqualValues(t, 9, events[len(events)-3].Bytes)
 	b.states(id)

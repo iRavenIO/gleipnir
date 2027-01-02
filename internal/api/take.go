@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/store"
 	"github.com/iRavenIO/odin/pkg/errs"
@@ -391,7 +392,14 @@ func (h *Handlers) report(w http.ResponseWriter, r *http.Request) error {
 		e != nil && (*e < 0 || *e > 255 || in.State != domain.Completed && in.State != domain.Failed) {
 		return httpx.Invalid("exit_status")
 	}
-	stop, err := h.Store.Report(r.Context(), store.Report{On: p, To: in.State, Cause: in.Cause, ExitStatus: in.ExitStatus})
+	// All output that is kept stands before the end.
+	var last int64
+	if ended {
+		if last, err = files.LastPosition(r.Context(), h.Files, files.Pieces(files.Of(p.Run), p.Number)); err != nil {
+			return away(err)
+		}
+	}
+	stop, err := h.Store.Report(r.Context(), store.Report{On: p, To: in.State, Output: last, Cause: in.Cause, ExitStatus: in.ExitStatus})
 	if err != nil {
 		return memberFault(err)
 	}

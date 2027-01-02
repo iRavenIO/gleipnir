@@ -205,6 +205,8 @@ type Event struct {
 	Data  []byte
 	// Bytes is how many bytes were left out, for a gap.
 	Bytes int64
+	// Upto is how many bytes of stdout and of stderr a run on a cluster had written with this event.
+	Upto [2]int64
 }
 
 // Log is what the database knows of the events of a run: the changes of its state, a gap at the end of its output if there is one,

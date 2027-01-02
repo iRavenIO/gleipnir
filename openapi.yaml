@@ -371,6 +371,73 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Unknown" }
         "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/events:
+    post:
+      operationId: reportRunOutput
+      summary: For a member, bring the output of its runs, many in one call
+      description: "The events of a run are numbered from 1, and after says how many stand before the first one here. A run that is named without events is asked about: the answer says what is kept of it, so that a member that began again goes on behind it. Output that comes again is kept once. It says that the run runs, also when that was not told yet. All output has to be kept before the end of the run is told. A run that the member does not have under the number, or that has ended, is answered with over, and nothing of it is kept."
+      parameters:
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: at most 16 MiB
+              required: [runs]
+              additionalProperties: false
+              properties:
+                runs:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    type: object
+                    required: [run, number]
+                    additionalProperties: false
+                    properties:
+                      run: { type: string, description: each run stands here once }
+                      number: { type: string, description: "the number of the placement, for example 2.17" }
+                      after: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
+                      stdout: { type: integer, minimum: 0, default: 0, description: for how many bytes of stdout the events up to after stand }
+                      stderr: { type: integer, minimum: 0, default: 0 }
+                      events:
+                        type: array
+                        maxItems: 5000
+                        items:
+                          type: object
+                          required: [at, type, stream]
+                          additionalProperties: false
+                          properties:
+                            at: { type: integer, minimum: 1, description: milliseconds since 1970 }
+                            type: { type: string, enum: [output, gap] }
+                            stream: { type: string, enum: [stdout, stderr] }
+                            data: { type: string, contentEncoding: base64, description: "for output: 1 byte to 1 MiB" }
+                            bytes: { type: integer, minimum: 1, description: "for a gap: how many bytes nobody has any more" }
+                            block: { type: boolean, default: false, description: the output goes with the files of the run }
+      responses:
+        "200":
+          description: what is kept of each run, in the order of the call
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: array
+                    items:
+                      type: object
+                      required: [run, number, kept, stdout, stderr]
+                      properties:
+                        run: { type: string }
+                        number: { type: string }
+                        kept: { type: integer, minimum: 0, description: the number of the last event that is kept }
+                        stdout: { type: integer, minimum: 0, description: for how many bytes of stdout the events up to it stand }
+                        stderr: { type: integer, minimum: 0 }
+                        over: { type: boolean }
+        "default": { $ref: "#/components/responses/Error" }
   /gleipnir/member/v1/runs/{id}/{number}/needs:
     get:
       operationId: getPlacedRunNeeds

@@ -16,6 +16,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/filestest"
+	"github.com/iRavenIO/gleipnir/internal/output"
 	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/rqtest"
 	"github.com/iRavenIO/gleipnir/internal/store"
@@ -584,7 +585,7 @@ func TestDrive_ARunOnItsWay_IsNotSentAgain(t *testing.T) {
 func TestFollow_OutputOverTheBound_LeavesAGap(t *testing.T) {
 	b := open(t)
 	b.run(b.member("cpy_a"))
-	id := b.queue(60, "say", strconv.Itoa(keep+5))
+	id := b.queue(60, "say", strconv.Itoa(output.Keep+5))
 	end, _ := b.ended(id)
 	require.Equal(t, domain.Completed, end)
 	var said, blocks, gap int64
@@ -598,8 +599,8 @@ func TestFollow_OutputOverTheBound_LeavesAGap(t *testing.T) {
 			said += int64(len(e.Data))
 		}
 	}
-	require.EqualValues(t, first, said)
-	require.EqualValues(t, keep-first, blocks)
+	require.EqualValues(t, output.First, said)
+	require.EqualValues(t, output.Keep-output.First, blocks)
 	require.EqualValues(t, 5, gap)
 }
 
@@ -629,38 +630,6 @@ func TestSpeak_WithoutAnother_TheRunsEnd(t *testing.T) {
 	require.NoError(t, f.speak(t.Context()))
 	<-ctx.Done()
 	require.ErrorIs(t, context.Cause(ctx), errGone)
-}
-
-func TestOutput_ManySmallPieces_AreKeptInBlocks(t *testing.T) {
-	now := int64(1)
-	o := &output{now: func() int64 { return now }}
-	for i := range pieces + 1000 {
-		o.write([]string{place.Out, place.Err}[i%2], []byte("ab"))
-	}
-	waiting := o.take(false)
-	require.Len(t, waiting, pieces+2)
-	require.Equal(t, strings.Repeat("ab", 500), string(waiting[pieces].Data))
-	require.True(t, waiting[pieces+1].Block)
-	require.Zero(t, o.left())
-	writes := 0
-	for ; len(waiting) > 0; writes++ {
-		waiting = waiting[len(oneObject(waiting)):]
-	}
-	require.Equal(t, pieces/objectEvents+1, writes)
-
-	// A block waits until it is full or old, or until the end.
-	o.write(place.Out, []byte("a"))
-	require.Empty(t, o.take(false))
-	now += blockWait.Milliseconds()
-	require.Len(t, o.take(false), 1)
-	o.write(place.Out, []byte("a"))
-	require.Len(t, o.take(true), 1)
-	o.write(place.Out, make([]byte, block+1))
-	require.Len(t, o.take(false), 2)
-
-	o = &output{now: func() int64 { return 1 }}
-	o.write(place.Out, make([]byte, first+block))
-	require.Len(t, oneObject(o.take(false)), first/piece)
 }
 
 func TestFollow_AlternatingStreams_KeepTheirOrder(t *testing.T) {
