@@ -80,7 +80,7 @@ func TestReadBoot(t *testing.T) {
 	require.EqualError(t, err, "missing boot settings: ODIN_KEYSERVICE_ROLE, ODIN_QUEUE_URL")
 	_, err = readBoot(get, Migrate)
 	require.NoError(t, err)
-	_, _, err = openPlace("other")
+	_, err = openPlace("other")
 	require.ErrorContains(t, err, "there is no kind of place")
 }
 

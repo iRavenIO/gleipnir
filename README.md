@@ -6,7 +6,7 @@ The runner of Odin: a closed box on Kubernetes that will take a folder, a progra
 
 | Works | Not built |
 |---|---|
-| Create, list, read and stop a run of one command; a folder in, the changes out as a patch, and named outputs; its events with the output, up to 64 MiB; a time limit; a cause for every end; a set of runs for a folder with a workflow, with one report; a cluster joins and is confirmed by a signed change; the routes by which a controller takes runs in | The closed box on Kubernetes, keys, agents, images of adapters, the chart |
+| Create, list, read and stop a run of one command; a folder in, the changes out as a patch, and named outputs; its events with the output, up to 64 MiB; a time limit; a cause for every end; a cluster joins and is confirmed by a signed change; the routes by which a controller takes runs in | The closed box on Kubernetes, keys, agents, the chart |
 
 ## What it will do
 
@@ -78,32 +78,6 @@ tar -cf folder.tar -C my-folder .
 - Files and results are removed 30 days after the end. The first MiB of the output stays.
 - Output lies in the object store in pieces, not in the database. After an upgrade `follow` moves what an older release kept in rows; until then the events of such a run answer 503.
 - Output waits in the memory of `follow` until it is stored: at most 64 MiB for each of the 8 runs that one copy drives.
-
-## A folder with a workflow
-
-```sh
-# POST /gleipnir/v1/sets with "kind":"flow", "adapter":"<name>", "scenario":"<name>" or "all", and "inputs" as above
-# PUT  /gleipnir/v1/sets/<id>/inputs/workspace?position=0    the folder, once for all runs of the set
-# GET  /gleipnir/v1/sets/<id>                                the state of the set and of each line, with its run
-# GET  /gleipnir/v1/sets/<id>/report                         one report over all lines
-# POST /gleipnir/v1/sets/<id>/stop                           stops every run of it
-```
-
-Gleipnir does not know the workflow tool. An **adapter** does, an image that the place offers. Its command `plan --scenario <name or all>` leaves a `plan.json`:
-
-```json
-{"lines":[{"name":"checkout","command":["line","checkout"],"outputs":["result.json"]}]}
-```
-
-- Each line becomes a run of the adapter with that command, on a fresh copy of the folder. At most two lines of a set run at once, in no promised order.
-- A plan has 1 to 1,000 lines and at most 1 MiB. The names are unique, 1 to 64 characters of `a-z`, `0-9`, `-` and `_`. A plan that breaks a rule fails the set, and the cause names the rule.
-- A line that fails does not stop the others. With the exit status 75 a line says that it waits for a person; this version cannot do that, so the line fails.
-- A line that was interrupted is not run again.
-- A line may name at most 20 outputs, of at most 64 MiB each.
-- When every line has ended, also when some failed, the adapter's command `report` runs on the folder. For each line it finds `lines/<name>/end.json` (`name`, `end`, `cause`, `exit_status`) and the named outputs beside it, and it leaves a `report.json`. Folder and outputs together are at most 2 GiB.
-- The folder you send may have nothing named `lines` at its top, since the report needs that name. Otherwise the set fails with the rule `name_taken` before any line runs: give it another name and send the folder in a new set.
-- A report counts only when its run completed. One that failed or was stopped may have left half a file, so the set has no report then, and a set that was stopped earlier has none either.
-- The files of a set and of all its runs stay until 30 days after the end of the set, however long ago a single run ended.
 
 ## Members
 

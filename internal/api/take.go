@@ -433,7 +433,7 @@ func (h *Handlers) runsOnMember(w http.ResponseWriter, r *http.Request) error {
 	}{out, more})
 }
 
-// where finds the place of a new run or set: one that needs no confirmation, which only a program built for tests has, or
+// where finds the place of a new run: one that needs no confirmation, which only a program built for tests has, or
 // the cluster that the signed changes say is active. The leader of the clusters may choose another for a run that names none.
 func (h *Handlers) where(r *http.Request, id string) (store.Place, error) {
 	at, err := h.Store.Place(r.Context(), id)

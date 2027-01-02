@@ -9,7 +9,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
-const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, set_id, number, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, '') FROM gleipnir_runs"
+const runColumns = "SELECT id, owner, kind, level, image, command, limits, place, inputs, outputs, state, cause, created_at, ended_at, exit_status, bound, COALESCE(NULLIF(level_asked, ''), level), COALESCE(level_lowered_by, '') FROM gleipnir_runs"
 
 const ended = "('completed', 'failed', 'interrupted')"
 
@@ -22,16 +22,11 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 	for rows.Next() {
 		var r domain.Run
 		var command, limits, inputs, outputs, state, bound string
-		var set *string
-		var number *int64
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Kind, &r.Level, &r.Image, &command, &limits, &r.Place, &inputs, &outputs, &state, &r.Cause,
-			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &set, &number, &bound, &r.Asked, &r.LoweredBy); err != nil {
+			&r.CreatedAt, &r.EndedAt, &r.ExitStatus, &bound, &r.Asked, &r.LoweredBy); err != nil {
 			return nil, err
 		}
 		r.State = domain.State(state)
-		if set != nil && number != nil {
-			r.Set, r.Number = *set, int(*number)
-		}
 		if err := errors.Join(json.Unmarshal([]byte(command), &r.Command), json.Unmarshal([]byte(limits), &r.Limits),
 			json.Unmarshal([]byte(inputs), &r.Inputs), json.Unmarshal([]byte(outputs), &r.Outputs), json.Unmarshal([]byte(bound), &r.Bound)); err != nil {
 			return nil, err
@@ -41,8 +36,7 @@ func (s *Store) runs(ctx context.Context, level rq.Level, sql string, args ...an
 	return out, nil
 }
 
-// Create puts a run into the queue. The same key with the same hash gives the run that is there. A run of a set gets the
-// folder of the set: the parts stay where they are.
+// Create puts a run into the queue. The same key with the same hash gives the run that is there.
 func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (domain.Run, error) {
 	if r.Outputs == nil {
 		r.Outputs = []string{}
@@ -58,22 +52,13 @@ func (s *Store) Create(ctx context.Context, r domain.Run, key, hash string) (dom
 	if r.Asked == "" {
 		r.Asked = r.Level
 	}
-	var number *int64
-	if r.Set != "" {
-		n := int64(r.Number)
-		number = &n
-	}
 	now := s.now()
 	if _, err := s.DB.Exec(ctx,
 		rq.Stmt{SQL: "INSERT INTO gleipnir_runs (id, owner, kind, level, image, command, limits, inputs, outputs, place, state, idempotency_key, request_hash," +
-			" tenant_id, created_at, updated_at, set_id, number, bound, level_asked, level_lowered_by, marks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json_array(json(?))) ON CONFLICT DO NOTHING",
+			" tenant_id, created_at, updated_at, bound, level_asked, level_lowered_by, marks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json_array(json(?))) ON CONFLICT DO NOTHING",
 			Args: []any{r.ID, r.Owner, r.Kind, r.Level, r.Image, texts[0], texts[1], texts[2], texts[3], r.Place, string(domain.Queued),
-				key, hash, s.Tenant, now, now, orNull(r.Set), number, texts[4], r.Asked, orNull(r.LoweredBy),
+				key, hash, s.Tenant, now, now, texts[4], r.Asked, orNull(r.LoweredBy),
 				mark{Position: 1, At: now, State: string(domain.Queued), Level: r.Level, Asked: r.Asked, LoweredBy: r.LoweredBy}.text()}},
-		rq.Stmt{SQL: "INSERT INTO gleipnir_input_parts (run_id, input, position, bytes, sha256, object, created_at)" +
-			" SELECT ?, input, position, bytes, sha256, object, created_at FROM gleipnir_input_parts" +
-			" WHERE run_id = ? AND EXISTS (SELECT 1 FROM gleipnir_runs WHERE id = ?) ON CONFLICT DO NOTHING",
-			Args: []any{r.ID, r.Set, r.ID}},
 	); err != nil {
 		return domain.Run{}, err
 	}

@@ -81,7 +81,7 @@ func Events(ctx context.Context, s Store, r domain.Run, l domain.Log, after int6
 	if began == 0 {
 		return page(nil, l.Marks, after, limit), nil
 	}
-	folder := Pieces(OfRun(r), l.Number)
+	folder := Pieces(Of(r.ID), l.Number)
 	last := slices.Clone(l.Marks[began:])
 	if len(last) > 0 && last[0].Position == 0 {
 		n, err := LastPosition(ctx, s, folder)
@@ -157,7 +157,7 @@ func LastPosition(ctx context.Context, s Store, folder string) (n int64, err err
 	}
 }
 
-// RemoveOld removes everything of a run or a set but the first output of its runs: what is behind that becomes a gap.
+// RemoveOld removes everything of a run but its first output: what is behind that becomes a gap.
 func RemoveOld(ctx context.Context, s Store, of string) error {
 	for key := ""; ; {
 		found, err := s.List(ctx, of, key)

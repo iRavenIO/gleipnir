@@ -16,7 +16,6 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/domain"
 	"github.com/iRavenIO/gleipnir/internal/files"
 	"github.com/iRavenIO/gleipnir/internal/result"
-	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/testkit"
 )
 
@@ -240,26 +239,11 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	id := b.create(domain.Run{Command: []string{"say", strconv.Itoa(first + 9)}, Outputs: []string{"report"}})
 	b.ended(id)
 	stop()
-	set := domain.Set{ID: ids.New("set"), Owner: "usr_a", Inputs: domain.Inputs{Workspace: &domain.Upload{Bytes: 1}}}
-	_, err := b.store.CreateSet(t.Context(), set, "a", "")
-	require.NoError(t, err)
-	b.send(set.ID, 0, "a")
-	// A run of the set ended with the others, and its files stay until the set has ended for so long.
-	stop = b.run(f)
-	of := b.create(domain.Run{Command: []string{"say", strconv.Itoa(first + 9)}, Outputs: []string{"report"}, Set: set.ID})
-	b.ended(of)
-	stop()
-	keys := len(b.files.Keys())
-	clk.Add(time.Hour)
-	require.NoError(t, b.store.EndLine(t.Context(), set.ID, 0, domain.LineWaiting, domain.LineFailed, "An end."))
-	require.NoError(t, b.store.EndSet(t.Context(), set.ID, domain.SetPlanning, domain.SetFailed, "An end."))
-	clk.Add(domain.KeepFiles)
+	keys := b.files.Keys()
+	clk.Add(domain.KeepFiles - time.Minute)
 	require.NoError(t, f.cleanOnce(t.Context()))
-	left := b.files.Keys()
-	require.Len(t, left, keys-1, "the result of the run that belongs to no set is gone")
-	for _, k := range left {
-		require.True(t, strings.HasPrefix(k, "sets/"+set.ID+"/") || strings.HasPrefix(k, "runs/"+id+"/output/"), k)
-	}
+	require.Equal(t, keys, b.files.Keys(), "the time has not passed")
+	clk.Add(time.Minute)
 	clk.Add(time.Minute)
 	b.files.Down(true)
 	require.Error(t, f.cleanOnce(t.Context()))
@@ -280,9 +264,7 @@ func TestClean_AfterThirtyDays(t *testing.T) {
 	require.Equal(t, domain.EventGap, events[len(events)-3].Type)
 	require.EqualValues(t, 9, events[len(events)-3].Bytes)
 	b.states(id)
-	parts, err := b.store.Result(t.Context(), of)
+	parts, err := b.store.Result(t.Context(), id)
 	require.NoError(t, err)
 	require.Empty(t, parts)
-	events = b.events(of, 0)
-	require.Equal(t, domain.EventGap, events[len(events)-3].Type)
 }

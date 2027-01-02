@@ -171,13 +171,7 @@ type Run struct {
 	EndedAt   *int64
 	// ExitStatus is that of the command, if it ended by itself.
 	ExitStatus *int64
-	// Set is the set that the run belongs to, or empty, and Number its number there.
-	Set    string
-	Number int
 }
-
-// IsReport tells whether the run makes the report of a set.
-func (r Run) IsReport() bool { return r.Set != "" && r.Number == ReportLine }
 
 // The types of an event.
 const (

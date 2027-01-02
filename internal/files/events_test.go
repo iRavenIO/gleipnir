@@ -23,7 +23,7 @@ func TestEvents(t *testing.T) {
 	s := &filestest.Store{}
 	r := domain.Run{ID: "run_a"}
 	l := domain.Log{Number: domain.PlaceNumber{Round: 1, Position: 7}, Marks: []domain.Event{state(1, domain.Queued), state(2, domain.Preparing), state(3, domain.Running)}}
-	folder := files.Pieces(files.OfRun(r), l.Number)
+	folder := files.Pieces(files.Of(r.ID), l.Number)
 	put := func(events ...domain.Event) { require.NoError(t, files.PutPiece(ctx, s, folder, events)) }
 	read := func(after int64, limit int, most int64) (out []int64) {
 		t.Helper()

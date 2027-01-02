@@ -28,7 +28,6 @@ var (
 	errFiles   = errors.New("the object store does not answer")
 	errFetch   = errors.New("the folder could not be fetched")
 	errOutputs = errors.New("the named outputs are larger than the limit")
-	errOutput  = errors.New("a named output of a run of a set is larger than the limit")
 	errShort   = errors.New("the object is shorter than its event says")
 	errDigest  = errors.New("the bytes of the folder do not have the digest that was declared")
 )
@@ -202,7 +201,7 @@ func (s *saying) next(ctx context.Context) error {
 		return err
 	}
 	s.tried = true
-	if err := files.PutPiece(ctx, s.t.m.Files, files.Pieces(files.OfRun(s.t.run), s.t.on.Number), s.object); err != nil {
+	if err := files.PutPiece(ctx, s.t.m.Files, files.Pieces(files.Of(s.t.run.ID), s.t.on.Number), s.object); err != nil {
 		logx.Event(ctx, "follow.not_kept", logx.ErrorKind("object_store"))
 		return errFiles
 	}
@@ -230,13 +229,8 @@ func (t *trip) collect(work place.Work, why error) error {
 	defer cancel()
 	var parts []domain.ResultPart
 	left := int64(domain.MostOutputs)
-	var tooLarge error
 	err := work.Collect(ctx, t.run.Outputs, func(name string, size int64, r io.ReadSeeker) error {
 		if name != domain.PatchPart {
-			if t.run.Set != "" && size > domain.MostSetOutput {
-				tooLarge = errOutput // the others are kept
-				return nil
-			}
 			if left -= size; left < 0 {
 				return errOutputs
 			}
@@ -251,7 +245,7 @@ func (t *trip) collect(work place.Work, why error) error {
 		}
 		p := domain.ResultPart{Number: len(parts), Name: name, Bytes: size, SHA384: hex.EncodeToString(sum.Sum(nil))}
 		if size > 0 {
-			if err := t.offer(ctx, files.Result(files.OfRun(t.run), p.Number), r, size); err != nil {
+			if err := t.offer(ctx, files.Result(files.Of(t.run.ID), p.Number), r, size); err != nil {
 				return err
 			}
 		}
@@ -265,7 +259,7 @@ func (t *trip) collect(work place.Work, why error) error {
 		}
 	}
 	// What came before the outputs were too large together is kept.
-	return errors.Join(err, tooLarge, t.write(ctx, func(ctx context.Context) error { return t.m.Store.KeepResult(ctx, t.on, parts) }))
+	return errors.Join(err, t.write(ctx, func(ctx context.Context) error { return t.m.Store.KeepResult(ctx, t.on, parts) }))
 }
 
 // offer puts an object until the store takes it or ctx ends.
@@ -298,7 +292,7 @@ func (d during) Read(p []byte) (int, error) {
 	return d.r.Read(p)
 }
 
-// clean removes the files of runs and sets that ended long ago, until ctx ends. Copies that do so at once do no harm.
+// clean removes the files of runs that ended long ago, until ctx ends. Copies that do so at once do no harm.
 func (m *Member) clean(ctx context.Context) {
 	t := time.NewTicker(cleanEvery)
 	defer t.Stop()
@@ -359,7 +353,7 @@ func (m *Member) moveOnce(ctx context.Context) (more bool, err error) {
 	if err != nil || len(events) == 0 {
 		return false, err
 	}
-	of := files.OfRun(run)
+	of := files.Of(run.ID)
 	size := int64(0)
 	for i, e := range events {
 		if size += max(e.Bytes, int64(len(e.Data))); i > 0 && size > objectBytes {

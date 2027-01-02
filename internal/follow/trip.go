@@ -68,7 +68,7 @@ func (m *Member) follow(ctx context.Context, t *trip) {
 	t.state, t.position = domain.Preparing, 2
 	if t.run.Inputs.Workspace != nil {
 		// Nobody needs the archive after the run. What is left here goes with the other files of the run.
-		defer func() { _ = files.RemoveAll(t.here, m.Files, files.Input(files.OfRun(t.run), domain.Workspace)) }()
+		defer func() { _ = files.RemoveAll(t.here, m.Files, files.Input(files.Of(t.run.ID), domain.Workspace)) }()
 		if !t.await(ctx) {
 			return
 		}
@@ -84,12 +84,6 @@ func (m *Member) follow(ctx context.Context, t *trip) {
 	job := place.Job{Run: t.run.ID, Image: t.run.Image, Command: t.run.Command, Output: out.write}
 	if t.run.Inputs.Workspace != nil {
 		job.Workspace = t.workspace
-		switch {
-		case t.run.IsReport():
-			job.Workspace = t.reported
-		case t.run.Set != "" && t.run.Number == 0:
-			job.Workspace = t.planned
-		}
 	}
 	work, err := m.Place.Start(ctx, job)
 	if why := context.Cause(ctx); err != nil && why != nil {
@@ -174,8 +168,6 @@ func (t *trip) watch(ctx context.Context, work place.Work, out *output) {
 		lost = " Its changes are larger than the limit and were not kept."
 	case errors.Is(err, errOutputs):
 		lost = " Its named outputs are larger than the limit together and were not all kept."
-	case errors.Is(err, errOutput):
-		lost = " A named output is larger than 64 MiB and was not kept."
 	default:
 		lost = " Its result could not be kept."
 	}
@@ -210,7 +202,7 @@ func (m *Member) close(ctx context.Context, t *trip) {
 			t.position = l.Marks[n-1].Position
 		}
 		if t.state = now.State; t.found && t.state == domain.Running {
-			last, err := files.LastPosition(ctx, m.Files, files.Pieces(files.OfRun(*now), t.on.Number))
+			last, err := files.LastPosition(ctx, m.Files, files.Pieces(files.Of(now.ID), t.on.Number))
 			if err != nil {
 				return errFiles
 			}

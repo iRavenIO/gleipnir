@@ -8,9 +8,6 @@ GET /gleipnir/v1/runs/{id}/events listRunEvents
 GET /gleipnir/v1/runs/{id}/inputs/{input} getRunInput
 GET /gleipnir/v1/runs/{id}/result getRunResult
 GET /gleipnir/v1/runs/{id}/result/{path} getRunResultFile
-GET /gleipnir/v1/sets/{id} getSet
-GET /gleipnir/v1/sets/{id}/inputs/{input} getSetInput
-GET /gleipnir/v1/sets/{id}/report getSetReport
 PATCH /gleipnir/v1/members changeMembers
 PATCH /gleipnir/v1/members/{id} changeMember
 POST /gleipnir/member/v1/call fetchMemberChanges
@@ -23,7 +20,4 @@ POST /gleipnir/member/v1/went_back reportWentBack
 POST /gleipnir/v1/members/words createMemberWord
 POST /gleipnir/v1/runs createRun
 POST /gleipnir/v1/runs/{id}/stop stopRun
-POST /gleipnir/v1/sets createSet
-POST /gleipnir/v1/sets/{id}/stop stopSet
 PUT /gleipnir/v1/runs/{id}/inputs/{input} putRunInput
-PUT /gleipnir/v1/sets/{id}/inputs/{input} putSetInput
