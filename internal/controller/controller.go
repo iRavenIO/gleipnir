@@ -469,11 +469,15 @@ func (c *Controller) accept(ctx context.Context, space string, i placement.Item,
 	if err != nil {
 		return err
 	}
-	if n.Inputs.Workspace != nil || len(n.Outputs) > 0 {
-		return not("This version runs no command with a folder or with named outputs on a cluster.")
+	spec := AssignmentSpec{Run: run, Number: number, Level: n.Level, Image: n.Image, Command: n.Command, TimeSeconds: n.Limits.TimeSeconds,
+		Outputs: n.Outputs, MakeBefore: before}
+	if w := n.Inputs.Workspace; w != nil {
+		spec.Folder = &Folder{SHA256: w.SHA256}
+		for _, p := range n.Workspace {
+			spec.Folder.Pieces = append(spec.Folder.Pieces, p.Bytes)
+		}
 	}
-	err = c.Work.Kube.CreateKind(ctx, Assignments, space, NewAssignment(space, AssignmentSpec{Run: run, Number: number, Level: n.Level, Image: n.Image,
-		Command: n.Command, TimeSeconds: n.Limits.TimeSeconds, MakeBefore: before}), nil)
+	err = c.Work.Kube.CreateKind(ctx, Assignments, space, NewAssignment(space, spec), nil)
 	if errors.Is(err, kube.ErrExists) {
 		return nil
 	}
@@ -524,6 +528,9 @@ func (c *Controller) work(ctx context.Context) error {
 		for _, a := range all {
 			there[a.Spec.Run] = true
 			if a.Status.State == Reported {
+				if c.Work.Files != nil {
+					c.Work.Files.Forget(a.Spec.Run)
+				}
 				if at := a.Status.EndedAt; at != nil && c.Work.Clock.Now().Sub(*at) < restFor {
 					resting++
 				}

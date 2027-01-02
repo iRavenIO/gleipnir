@@ -158,7 +158,8 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 |---|---|
 | `GLEIPNIR_URL` | the address of the installation, with `https://` |
 | `GLEIPNIR_JOIN_WORD_FILE` | the file with the word; needed until the cluster has joined |
-| `GLEIPNIR_CORE_KEYS` | the public keys of the core of this cluster, with commas between them |
+| `GLEIPNIR_CORE_IDENTITY_FILE` | the file that `aviary-core identity` wrote about the core of this cluster; the controller talks to no other core |
+| `GLEIPNIR_FILES_DIR` | an empty folder for folders and results on their way, best an `emptyDir`; up to 2 GiB for each run that waits for its folder, and 4 GiB for each of four results |
 | `GLEIPNIR_RUNS_NAMESPACE` | the namespace for the runs; one for all owners in this version |
 | `GLEIPNIR_ROOM` | how many runs may live here at once, 10 if it is not set; never more than `maxRuns` of the base |
 | `GLEIPNIR_ACCOUNT` | the account of its pod, `gleipnir-controller` if it is not set |
@@ -170,7 +171,11 @@ The answer is an administrator's: set the member to `gone`, take a cluster in an
 - The Secret holds the key of the cluster. If the controller dies between the join and the writing of the Secret, the word is used up: make a new one.
 - The base refuses a run when `maxRuns` of them live, and the refused run has then failed. So let nobody else make runs in this cluster.
 - One write of the log takes about 7 ms on the cluster of [`test/proof`](test/proof), and 95 of 100 take less than 8 ms.
-- A run with a folder or with named outputs ends as `interrupted` on a cluster in this version.
+- The controller reaches the core of the base through the API server, with a key that is new at each start. An object `RunAccess` opens one run to that key for 15 minutes. So it also needs the right to create `runaccesses`, and to call the service `relay:session`. If its pod has a proxy for the way out, name the API server in `NO_PROXY`.
+- The result is brought before the end is told. While the installation does not answer, the run waits for that. When the base does not give the result for ten minutes, the run fails and its cause says so.
+- A stop or the time limit ends the program and keeps what it did. If the base does not take the stop for a minute, the run is deleted there, and its result with it.
+- A folder has to reach the cluster within the ten minutes in which the run must be made.
+- The output of a run on a cluster cannot be read yet in this version.
 
 **After a restore.** Write down the checkpoint that `gleipnir members list` prints, with every backup of the database. After an older database was put back:
 

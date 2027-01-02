@@ -16,7 +16,6 @@ import (
 
 	"github.com/iRavenIO/gleipnir/internal/controller"
 	"github.com/iRavenIO/gleipnir/internal/kube"
-	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/placement"
 	"github.com/iRavenIO/gleipnir/internal/raftstore"
 	"github.com/iRavenIO/odin/pkg/clock"
@@ -83,10 +82,16 @@ func (s *speaker) run(ctx context.Context) error {
 			return fmt.Errorf("GLEIPNIR_ROOM is not a number from 1 to %d", mostRoom)
 		}
 	}
-	pin := strings.FieldsFunc(s.env("GLEIPNIR_CORE_KEYS"), func(r rune) bool { return r == ',' || r == ' ' || r == '\n' })
-	if !members.PinAllowed(pin) {
-		return errors.New("GLEIPNIR_CORE_KEYS does not name the public keys of the core of this cluster")
+	identity, err := os.ReadFile(s.env("GLEIPNIR_CORE_IDENTITY_FILE"))
+	if err != nil {
+		return errors.New("GLEIPNIR_CORE_IDENTITY_FILE cannot be read")
 	}
+	session, err := controller.OpenSession(ctx, s.kube, identity)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	pin := []string{session.Pin}
 	joining := controller.Joining{Version: version.Release, CoreKeys: pin, Word: func() (string, error) {
 		b, err := os.ReadFile(s.env("GLEIPNIR_JOIN_WORD_FILE"))
 		if err != nil {
@@ -96,15 +101,23 @@ func (s *speaker) run(ctx context.Context) error {
 	}}
 	lease := &controller.Lease{Kube: s.kube, Clock: s.clock, Namespace: s.kube.Namespace, Holder: s.name}
 	return lease.Run(ctx, func(ctx context.Context) error {
+		name := "system:serviceaccount:" + s.kube.Namespace + ":" + s.account()
+		bulk := *s.web
+		bulk.Timeout = 15 * time.Minute
+		files := &controller.Files{Kube: s.kube, API: &controller.Installation{Address: at, HTTP: &bulk}, Base: session.Client,
+			PublicKey: session.PublicKey, Name: name, Dir: s.env("GLEIPNIR_FILES_DIR"), Pause: 5 * time.Second}
+		if err := files.Start(ctx); err != nil {
+			return fmt.Errorf("GLEIPNIR_FILES_DIR: %w", err)
+		}
 		api := &controller.Installation{Address: at, HTTP: s.web}
 		me, err := controller.Identify(ctx, s.kube, s.kube.Namespace, api, joining)
 		if err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(s.out, "This cluster is the member %s. `kubectl get members.gleipnir.iraven.io` shows its fingerprint, for the administrator who confirms it.\n", me.ID)
-		api.Key = me.Key
+		api.Key, files.API.Key = me.Key, me.Key
 		c := &controller.Controller{Member: me.ID, API: api, Trust: me.Trust, Room: room, Home: s.kube.Namespace, Remember: me.Remember,
-			Work: &controller.Work{Kube: s.kube, Clock: s.clock, Name: "system:serviceaccount:" + s.kube.Namespace + ":" + s.account()},
+			Work: &controller.Work{Kube: s.kube, Clock: s.clock, Name: name, Files: files},
 			Stores: func(ctx context.Context, round uint64) (placement.Stores, error) {
 				return raftstore.Open(ctx, s.kube, s.clock, round, raftstore.Patience)
 			},

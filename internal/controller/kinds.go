@@ -25,6 +25,7 @@ var (
 	// Runs and Policies are those of the base.
 	Runs     = kube.Kind{Group: baseGroup, Version: "v1alpha1", Plural: "runs"}
 	Policies = kube.Kind{Group: baseGroup, Version: "v1alpha1", Plural: "clusterpolicies"}
+	accesses = kube.Kind{Group: baseGroup, Version: "v1alpha1", Plural: "runaccesses"}
 )
 
 // State is how far an assignment is.
@@ -57,10 +58,19 @@ type AssignmentSpec struct {
 	Image       string   `json:"image"`
 	Command     []string `json:"command"`
 	TimeSeconds int64    `json:"timeSeconds"`
+	// Folder is the archive that fills the folder of the run, and Outputs are the files of it that belong to the result.
+	Folder  *Folder  `json:"folder,omitempty"`
+	Outputs []string `json:"outputs,omitempty"`
 	// MakeBefore is when it is too late to make the run: the installation counts on that when it calls a silent run lost.
 	MakeBefore time.Time `json:"makeBefore"`
 	// Stop is the cause for which the run is to end. It is the only field that changes, and only once.
 	Stop string `json:"stop,omitempty"`
+}
+
+// Folder is a tar archive at the installation, and the sizes of the pieces in which it is fetched.
+type Folder struct {
+	SHA256 string  `json:"sha256"`
+	Pieces []int64 `json:"pieces"`
 }
 
 type AssignmentState struct {
@@ -107,7 +117,25 @@ type baseSpec struct {
 	Level       string         `json:"level"`
 	Image       string         `json:"image"`
 	Settings    map[string]any `json:"settings,omitempty"`
+	Inputs      *baseInputs    `json:"inputs,omitempty"`
+	Results     *baseResults   `json:"results,omitempty"`
 	Stop        bool           `json:"stop,omitempty"`
+}
+
+type baseInputs struct {
+	Files *BaseFolder `json:"files,omitempty"`
+}
+
+// BaseFolder is the archive that the base waits for before it starts the program.
+type BaseFolder struct {
+	Kind   string `json:"kind"`
+	Bytes  int64  `json:"bytes"`
+	Digest string `json:"digest"`
+}
+
+type baseResults struct {
+	Changes bool     `json:"changes"`
+	Outputs []string `json:"outputs,omitempty"`
 }
 
 type baseProgram struct {
@@ -141,7 +169,9 @@ type basePolicy struct {
 	} `json:"spec"`
 	Status struct {
 		// Levels are those that the base found to work, and MaxRuns is how many runs it lets live at once. One more is refused and does not wait.
-		Levels  []string `json:"levels"`
-		MaxRuns int      `json:"maxRuns"`
+		Levels []string `json:"levels"`
+		// Fingerprint stands for the keys with which the core of the base seals.
+		Fingerprint string `json:"coreFingerprint"`
+		MaxRuns     int    `json:"maxRuns"`
 	} `json:"status"`
 }

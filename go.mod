@@ -1,13 +1,16 @@
 module github.com/iRavenIO/gleipnir
 
-go 1.27
+go 1.27.0
 
 require (
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/raft v1.8.0
+	github.com/iRavenIO/aviary/go/client v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/core v0.0.0
 	github.com/iRavenIO/aviary/go/link v0.0.0-20261227231157-080b8872fcd2
-	github.com/iRavenIO/aviary/go/run v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/record v0.0.0
+	github.com/iRavenIO/aviary/go/run v0.0.0
 	github.com/iRavenIO/odin v0.0.0-20270101153145-5ca2887f6a59
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/stretchr/testify v1.12.1
@@ -34,7 +37,7 @@ require (
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/klauspost/crc32 v1.3.0 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
-	github.com/mattn/go-isatty v0.0.22 // indirect
+	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/minio/crc64nvme v1.1.1 // indirect
 	github.com/minio/md5-simd v1.1.2 // indirect
 	github.com/minio/minio-go/v7 v7.4.1 // indirect
@@ -64,4 +67,13 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	gopkg.in/ini.v1 v1.67.3 // indirect
+)
+
+// The base has no releases yet. Its client names the other modules by a version that is only in its own tree.
+replace (
+	github.com/iRavenIO/aviary/go/client => github.com/iRavenIO/aviary/go/client v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/core => github.com/iRavenIO/aviary/go/core v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/record => github.com/iRavenIO/aviary/go/record v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/recordsqlite => github.com/iRavenIO/aviary/go/recordsqlite v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/run => github.com/iRavenIO/aviary/go/run v0.0.0-20261227231157-080b8872fcd2
 )

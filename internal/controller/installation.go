@@ -3,11 +3,14 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
@@ -57,34 +60,50 @@ func (i *Installation) call(ctx context.Context, method, path string, in, out an
 		}
 		body = bytes.NewReader(b)
 	}
-	r, err := http.NewRequestWithContext(ctx, method, i.Address+"/gleipnir/member/v1/"+path, body)
+	res, err := i.send(ctx, method, path, http.Header{"Content-Type": {"application/json"}}, body)
 	if err != nil {
 		return err
-	}
-	r.Header.Set("Gleipnir-Member-Key", i.Key)
-	r.Header.Set("Content-Type", "application/json")
-	res, err := i.HTTP.Do(r)
-	if err != nil {
-		return errors.New("controller: the installation does not answer")
 	}
 	defer func() { _ = res.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(res.Body, mostAnswer))
 	if err != nil {
-		return errors.New("controller: the answer of the installation broke off")
-	}
-	if res.StatusCode >= 300 {
-		var e struct {
-			Error Fault `json:"error"`
-		}
-		if json.Unmarshal(b, &e) != nil || e.Error.Code == "" {
-			return fmt.Errorf("controller: the installation answered with the status %d", res.StatusCode)
-		}
-		return e.Error
+		return errBroke
 	}
 	if out == nil {
 		return nil
 	}
 	return json.Unmarshal(b, out)
+}
+
+var errBroke = errors.New("controller: the answer of the installation broke off")
+
+// send gives an answer that is a success. The caller closes its body.
+func (i *Installation) send(ctx context.Context, method, path string, head http.Header, body io.Reader) (*http.Response, error) {
+	r, err := http.NewRequestWithContext(ctx, method, i.Address+"/gleipnir/member/v1/"+path, body)
+	if err != nil {
+		return nil, err
+	}
+	r.Header = head
+	r.Header.Set("Gleipnir-Member-Key", i.Key)
+	res, err := i.HTTP.Do(r)
+	if err != nil {
+		return nil, errors.New("controller: the installation does not answer")
+	}
+	if res.StatusCode < 300 {
+		return res, nil
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(res.Body, mostAnswer))
+	if err != nil {
+		return nil, errBroke
+	}
+	var e struct {
+		Error Fault `json:"error"`
+	}
+	if json.Unmarshal(b, &e) != nil || e.Error.Code == "" {
+		return nil, fmt.Errorf("controller: the installation answered with the status %d", res.StatusCode)
+	}
+	return nil, e.Error
 }
 
 // Changes fetches the signed changes behind a version. Nothing in the answer is believed but the signatures.
@@ -178,12 +197,45 @@ type needs struct {
 	Limits  domain.Limits `json:"limits"`
 	Inputs  domain.Inputs `json:"inputs"`
 	Outputs []string      `json:"outputs"`
+	// Workspace are the pieces of the folder, in their order.
+	Workspace []struct {
+		Bytes int64 `json:"bytes"`
+	} `json:"workspace"`
 }
 
 func at(run, number, what string) string { return "runs/" + run + "/" + number + "/" + what }
 
 func (i *Installation) needs(ctx context.Context, run, number string) (out needs, err error) {
 	return out, i.call(ctx, "GET", at(run, number, "needs"), nil, &out)
+}
+
+// folderPiece writes one piece of the folder to w.
+func (i *Installation) folderPiece(ctx context.Context, run, number string, position, size int64, w io.Writer) error {
+	res, err := i.send(ctx, "GET", at(run, number, "workspace/"+strconv.FormatInt(position, 10)), http.Header{}, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	n, err := io.Copy(w, io.LimitReader(res.Body, size+1))
+	if err == nil && n != size {
+		err = errBroke
+	}
+	return err
+}
+
+// resultPiece brings one piece of a part of the result, and resultWhole says that all are there.
+func (i *Installation) resultPiece(ctx context.Context, run, number string, part int, position int64, b []byte) error {
+	sum := sha256.Sum256(b)
+	res, err := i.send(ctx, "PUT", at(run, number, fmt.Sprintf("result/%d/%d", part, position)),
+		http.Header{"Content-Type": {"application/octet-stream"}, "Gleipnir-Piece-Sha256": {hex.EncodeToString(sum[:])}}, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	return res.Body.Close()
+}
+
+func (i *Installation) resultWhole(ctx context.Context, run, number string, part int, size int64, sha384 string) error {
+	return i.call(ctx, "POST", at(run, number, "result/"+strconv.Itoa(part)), map[string]any{"bytes": size, "sha384": sha384}, nil)
 }
 
 func (i *Installation) started(ctx context.Context, run, number string) error {

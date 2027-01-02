@@ -21,7 +21,26 @@ type Work struct {
 	Clock clock.Clock
 	// Name is the one by which the API server knows the controller. The base wants it in each run.
 	Name string
+	// Files carries the folder in and the result out. Without it no run has either.
+	Files Carrier
 }
+
+// Carrier does work that takes longer than a step. Each call begins it, or says how far it is, and never waits for it.
+type Carrier interface {
+	// Folder fetches the folder of a run and gives it in the form of the base. Nil: it is not there yet.
+	Folder(a Assignment) (*BaseFolder, error)
+	// Bring gives the folder to a run that waits for it. Once it did, a repeat does nothing.
+	Bring(a Assignment, uid, id string)
+	// Result brings the result of a run that ended to the installation. lost says what of it is not kept.
+	Result(a Assignment, uid, id string) (lost string, done bool)
+	// Stop asks the base to end the program of a run and to keep its result. failed: it does not.
+	Stop(a Assignment, uid, id string) (failed bool)
+	// Forget ends all work for a run.
+	Forget(run string)
+}
+
+// bringWithin is how long after the last moment for making it a run may wait for its folder.
+const bringWithin = 30 * time.Minute
 
 // Step looks at the assignment of a run and does the one thing that comes next.
 func (w *Work) Step(ctx context.Context, namespace, run string) (Assignment, error) {
@@ -72,12 +91,30 @@ func (w *Work) make(ctx context.Context, a Assignment) (Assignment, error) {
 	}) {
 		return w.end(ctx, a, End{State: domain.Failed, Cause: "image_not_offered: this cluster does not offer the image " + a.Spec.Image + "."})
 	}
+	var folder *BaseFolder
+	if a.Spec.Folder != nil {
+		if folder, err = w.Files.Folder(a); err != nil {
+			return w.end(ctx, a, End{State: domain.Failed, Cause: err.Error()})
+		}
+		if folder == nil {
+			return a, nil
+		}
+	}
 	in := baseRun{APIVersion: baseGroup + "/v1alpha1", Kind: "Run",
 		Meta: kube.Meta{Name: a.Meta.Name, Namespace: a.Meta.Namespace, Annotations: map[string]string{numberNote: a.Spec.Number}},
 		Spec: baseSpec{CreatedBy: w.Name, Program: baseProgram{Kind: "command", Argv: a.Spec.Command}, Interaction: "none", Life: "task",
 			Level: level, Image: a.Spec.Image,
 			// The base counts in minutes. The controller holds the seconds, and this is for a cluster without a controller.
 			Settings: map[string]any{"run.maxMinutes": (a.Spec.TimeSeconds + 59) / 60}}}
+	if folder != nil {
+		in.Spec.Inputs = &baseInputs{Files: folder}
+	}
+	if w.Files != nil {
+		in.Spec.Results = &baseResults{Changes: true}
+		for _, o := range a.Spec.Outputs {
+			in.Spec.Results.Outputs = append(in.Spec.Results.Outputs, baseDir+"/"+o)
+		}
+	}
 	var r baseRun
 	if err := w.Kube.CreateKind(ctx, Runs, a.Meta.Namespace, in, &r); err != nil {
 		// Also when it exists, or when nobody knows: the next step finds it.
@@ -104,6 +141,16 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 		return w.end(ctx, a, End{State: domain.Interrupted, Cause: "The database of the cluster went back. The run was ended, and it is not known what it did."})
 	}
 	if end := endOf(r, a); end != nil {
+		if w.Files == nil || !ran(r) {
+			return w.end(ctx, a, *end)
+		}
+		lost, done := w.Files.Result(a, r.Meta.UID, r.Status.ID)
+		if !done {
+			return a, nil
+		}
+		if end.Cause += lost; lost != "" && end.State == domain.Completed {
+			end.State = domain.Failed
+		}
 		return w.end(ctx, a, *end)
 	}
 	next := a.Status
@@ -117,17 +164,30 @@ func (w *Work) follow(ctx context.Context, a Assignment, r baseRun) (Assignment,
 			next.Ending = a.Spec.Stop
 		case next.StartedAt != nil && w.Clock.Now().Sub(*next.StartedAt) >= time.Duration(a.Spec.TimeSeconds)*time.Second:
 			next.Ending = timeCause(a)
+		case a.Spec.Folder != nil && next.StartedAt == nil && w.Clock.Now().Sub(a.Spec.MakeBefore) >= bringWithin:
+			next.Ending = "The folder could not be brought to the cluster in time."
 		}
 	}
 	if next != a.Status {
 		// The cause is kept before the run is touched.
 		return w.say(ctx, a, next)
 	}
+	if a.Spec.Folder != nil && next.Ending == "" && r.Status.State == "waiting" {
+		w.Files.Bring(a, r.Meta.UID, r.Status.ID)
+	}
 	if next.Ending != "" && r.Meta.Deleted == nil {
+		if w.Files != nil && next.StartedAt != nil && !w.Files.Stop(a, r.Meta.UID, r.Status.ID) {
+			return a, nil
+		}
 		// The base ends the program of a run that is deleted, and the object goes when nothing of the run is left.
 		return a, w.Kube.DeleteKind(ctx, Runs, a.Meta.Namespace, a.Meta.Name, r.Meta.UID)
 	}
 	return a, nil
+}
+
+// ran tells whether the program began. The base writes no start of a run that was over before it looked.
+func ran(r baseRun) bool {
+	return r.Status.StartedAt != nil || r.Status.End != nil && r.Status.End.Reason == "exited"
 }
 
 func timeCause(a Assignment) string {

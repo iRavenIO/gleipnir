@@ -27,14 +27,22 @@ spec:
           env:
             - {name: GLEIPNIR_URL, value: "@URL@"}
             - {name: GLEIPNIR_JOIN_WORD_FILE, value: /installation/word}
-            - {name: GLEIPNIR_CORE_KEYS, value: "proof-key-of-the-core-of-this-cluster"}
+            - {name: GLEIPNIR_CORE_IDENTITY_FILE, value: /core/identity}
+            - {name: GLEIPNIR_FILES_DIR, value: /files}
             - {name: GLEIPNIR_RUNS_NAMESPACE, value: owners}
             - {name: GLEIPNIR_ROOM, value: "20"}
             - {name: GLEIPNIR_ACCOUNT, value: controller}
             - {name: SSL_CERT_FILE, value: /installation/certificate}
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          volumeMounts: [{name: installation, mountPath: /installation, readOnly: true}]
+          volumeMounts:
+            - {name: installation, mountPath: /installation, readOnly: true}
+            - {name: core, mountPath: /core, readOnly: true}
+            - {name: files, mountPath: /files}
       volumes:
         - name: installation
           secret: {secretName: installation}
+        - name: core
+          configMap: {name: core-identity}
+        - name: files
+          emptyDir: {sizeLimit: 1Gi}
