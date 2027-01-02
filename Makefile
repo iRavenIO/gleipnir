@@ -3,7 +3,7 @@
 VERSION ?= 0.0.0
 
 # The tests of what keeps a run from starting twice. They run on the stand-in and on the real database.
-PLACEMENTS = ^Test(Take|Placed|PlaceInside|Restored|MemberRuns|Report|Speak_One|Writes|AskStop|Follow_RunsOf|Follow_AnotherNumber|Follow_PlacedTooLate|MoveOld|Child|Create_AParent|Stop_TakesTheChildren|Follow_ChildrenEnd)
+PLACEMENTS = ^Test(Take|Placed|PlaceInside|Restored|MemberRuns|MemberResult|Report|Speak_One|Writes|AskStop|Follow_RunsOf|Follow_AnotherNumber|Follow_PlacedTooLate|MoveOld|Child|Create_AParent|Stop_TakesTheChildren|Follow_ChildrenEnd)
 
 build:
 	go build ./...

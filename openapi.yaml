@@ -425,6 +425,57 @@ paths:
                 properties:
                   stop: { type: string, description: the cause for which the member is to end the run; missing while it may go on }
         "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/runs/{id}/{number}/result/{part}/{position}:
+    put:
+      operationId: putPlacedRunResultPiece
+      summary: For the member that has the run, bring one piece of its result
+      description: "Before the end of the run is told. A piece that comes again takes the place of the first. A piece with another hash is refused, and then none is kept at its position."
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
+        - { name: part, in: path, required: true, description: "0 for the patch, and then the place of the named output in outputs of the needs, from 1", schema: { type: integer, minimum: 0 } }
+        - { name: position, in: path, required: true, description: how many bytes of the part stand before the piece, schema: { type: integer, minimum: 0 } }
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+        - { name: Gleipnir-Piece-SHA256, in: header, required: true, description: the SHA-256 of the piece in hex, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: { schema: { type: string, format: binary, description: at most 16 MiB } }
+      responses:
+        "200":
+          description: kept
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Nothing" }
+        "default": { $ref: "#/components/responses/Error" }
+  /gleipnir/member/v1/runs/{id}/{number}/result/{part}:
+    post:
+      operationId: completePlacedRunResult
+      summary: For the member that has the run, say that all pieces of a part are there
+      description: "Without this call the result does not have the part. It answers wrong_position, with the bytes that are there, when a piece is missing. A repeat changes nothing."
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: number, in: path, required: true, description: "the number of the placement, for example 2.17", schema: { type: string } }
+        - { name: part, in: path, required: true, description: "0 for the patch, and then the place of the named output in outputs of the needs, from 1", schema: { type: integer, minimum: 0 } }
+        - { name: Gleipnir-Member-Key, in: header, required: true, description: the key that the member got when it joined, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bytes, sha384]
+              additionalProperties: false
+              properties:
+                bytes: { type: integer, minimum: 0 }
+                sha384: { type: string, pattern: "^[0-9a-f]{96}$" }
+      responses:
+        "200":
+          description: the part belongs to the result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Nothing" }
+        "default": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     Id: { name: id, in: path, required: true, schema: { type: string } }
