@@ -289,6 +289,15 @@ func (m *made) once(t *testing.T, runs []string) {
 	}
 }
 
+// down ends both copies.
+func (i *installation) down() {
+	i.t.Helper()
+	kubectl(i.t, "", "-n", home, "scale", deployment, "--replicas=0")
+	i.until("the end of both copies", 2*time.Minute, func() bool {
+		return kubectl(i.t, "", "-n", home, "get", "pods", "-l", "app=gleipnir-controller", "-o", "name") == ""
+	})
+}
+
 func TestCommand(t *testing.T) {
 	i, certificate := open(t, os.Getenv("HOST_ADDRESS"))
 	status, out := i.call("POST", "members/words", nil)
@@ -360,10 +369,7 @@ func TestCommand(t *testing.T) {
 		// With no room left the placements are the last entries.
 		old := i.ask(6, "sleep", "240")
 		i.until("they run", 6*time.Minute, func() bool { return i.states(old)[string(domain.Running)] == 6 })
-		kubectl(t, "", "-n", home, "scale", deployment, "--replicas=0")
-		i.until("no copy is left", 2*time.Minute, func() bool {
-			return kubectl(t, "", "-n", home, "get", "pods", "-l", "app=gleipnir-controller", "-o", "name") == ""
-		})
+		i.down()
 		k := *work(t).Kube
 		k.Namespace = home
 		log, err := raftstore.Open(t.Context(), &k, clock.System{}, 2, raftstore.Patience)
@@ -384,6 +390,8 @@ func TestCommand(t *testing.T) {
 		i.until("the old ones end well", 8*time.Minute, func() bool { return i.states(old)[string(domain.Completed)] == 6 })
 		seen.once(t, slices.Concat(old, next))
 	})
+	// The next test does the work of the controller itself.
+	i.down()
 }
 
 // How long one write of the log takes, in a namespace of its own.
