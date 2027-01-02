@@ -7,8 +7,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/gleipnir/internal/domain"
+	"github.com/iRavenIO/gleipnir/internal/ledger"
+	"github.com/iRavenIO/gleipnir/internal/ledger/ledgertest"
 	"github.com/iRavenIO/gleipnir/internal/members"
+	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/rq"
+	"github.com/iRavenIO/vor/tell"
 )
 
 var (
@@ -74,6 +79,35 @@ func TestLevel_ServedBelow(t *testing.T) {
 	_, again := c.call(c.me, "POST", runs, "lowered", isolated)
 	require.Equal(t, read["id"], again["id"])
 	require.Equal(t, "normal", again["level"])
+}
+
+// Who allowed a lower level is recorded before the run is there, and without a record there is no run.
+func TestLevel_LoweredIsRecorded(t *testing.T) {
+	c := openClusters(t)
+	book := &ledgertest.Book{}
+	c.handlers.Ledger = ledger.Ledger{Teller: book, Installation: "tnt_a"}
+	one, _ := c.join()
+	one.ServeBelow = "normal"
+	c.change(one.ID, members.Change{Members: []members.Entry{one}})
+	status, made := c.call(c.me, "POST", runs, ids.New("idm"), hi)
+	require.Equal(t, 201, status, made)
+	require.Empty(t, book.Acts(), "it got its level")
+
+	status, made = c.call(c.me, "POST", runs, ids.New("idm"), isolated)
+	require.Equal(t, 201, status, made)
+	require.Len(t, book.Acts(), 1)
+	act := book.Acts()[0]
+	require.Equal(t, ledger.LevelLowered, act.Event.Action)
+	require.Equal(t, made["id"], act.End.Targets[0].ID)
+	require.Equal(t, "person", act.Event.Actor.Kind)
+	said := ledgertest.Attrs(t, act.Event)
+	require.Equal(t, []any{"isolated", "normal", made["level_lowered_by"]}, []any{said["asked"], said["level"], said["allowed_by"]})
+
+	book.Refuse(errs.New(tell.NotRecorded))
+	c.refused(tell.NotRecorded, 503, c.me, "POST", runs, ids.New("idm"), isolated)
+	var count int
+	require.NoError(t, c.store.DB.QueryOne(t.Context(), rq.Weak, rq.Stmt{SQL: "SELECT count(*) FROM gleipnir_runs"}, &count))
+	require.Equal(t, 2, count)
 }
 
 func TestLevel_OfTheSettings(t *testing.T) {

@@ -20,6 +20,10 @@ type Fact struct {
 	Cause *string
 	// StartedAt is nil for a run whose command never ran.
 	StartedAt, EndedAt, ExitStatus *int64
+	// Calls left the run, and CallsRefused did not. Seal is the hash of the last seal under the log of its cluster, and empty when the
+	// log did not come to its end here: then there can have been more calls.
+	Calls, CallsRefused int64
+	Seal                string
 }
 
 // The two conditions are those of the partial indexes in 0014_told.sql, word for word. Every way to a state leaves its mark in the
@@ -32,7 +36,7 @@ const (
 func (s *Store) facts(ctx context.Context, which, order string, limit int) ([]Fact, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, owner, COALESCE(parent, ''), COALESCE(origin, ''), level, COALESCE(NULLIF(level_asked, ''), level)," +
 		" COALESCE(level_lowered_by, ''), place, state, cause, (SELECT json_extract(value, '$.at') FROM json_each(marks) WHERE json_extract(value, '$.state') = 'running' LIMIT 1)," +
-		" ended_at, exit_status FROM gleipnir_runs WHERE tenant_id = ? AND " + which + " ORDER BY " + order + ", id LIMIT ?", Args: []any{s.Tenant, limit}})
+		" ended_at, exit_status, calls, calls_refused, COALESCE(calls_seal, '') FROM gleipnir_runs WHERE tenant_id = ? AND " + which + " ORDER BY " + order + ", id LIMIT ?", Args: []any{s.Tenant, limit}})
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +45,7 @@ func (s *Store) facts(ctx context.Context, which, order string, limit int) ([]Fa
 		var f Fact
 		var origin, state string
 		if err := rows.Scan(&f.Run, &f.Owner, &f.Parent, &origin, &f.Level, &f.Asked, &f.LoweredBy, &f.Place, &state, &f.Cause, &f.StartedAt, &f.EndedAt,
-			&f.ExitStatus); err != nil {
+			&f.ExitStatus, &f.Calls, &f.CallsRefused, &f.Seal); err != nil {
 			return nil, err
 		}
 		f.State = domain.State(state)

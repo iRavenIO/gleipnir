@@ -9,9 +9,10 @@ require (
 	github.com/iRavenIO/aviary/go/client v0.0.0-20261227231157-080b8872fcd2
 	github.com/iRavenIO/aviary/go/core v0.0.0
 	github.com/iRavenIO/aviary/go/link v0.0.0-20261227231157-080b8872fcd2
-	github.com/iRavenIO/aviary/go/record v0.0.0
+	github.com/iRavenIO/aviary/go/record v0.1.1-0.20270102060449-1f84f0e3c8a8
 	github.com/iRavenIO/aviary/go/run v0.0.0
 	github.com/iRavenIO/odin v0.0.0-20270102122201-2bcf488a0ff4
+	github.com/iRavenIO/vor v0.0.0-20270102122232-d8636e0e343f
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/stretchr/testify v1.12.1
 )
@@ -73,7 +74,7 @@ require (
 replace (
 	github.com/iRavenIO/aviary/go/client => github.com/iRavenIO/aviary/go/client v0.0.0-20261227231157-080b8872fcd2
 	github.com/iRavenIO/aviary/go/core => github.com/iRavenIO/aviary/go/core v0.0.0-20261227231157-080b8872fcd2
-	github.com/iRavenIO/aviary/go/record => github.com/iRavenIO/aviary/go/record v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/record => github.com/iRavenIO/aviary/go/record v0.1.1-0.20270102060449-1f84f0e3c8a8
 	github.com/iRavenIO/aviary/go/recordsqlite => github.com/iRavenIO/aviary/go/recordsqlite v0.0.0-20261227231157-080b8872fcd2
 	github.com/iRavenIO/aviary/go/run => github.com/iRavenIO/aviary/go/run v0.0.0-20261227231157-080b8872fcd2
 )

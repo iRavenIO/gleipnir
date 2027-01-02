@@ -4,6 +4,9 @@ package app
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,8 +14,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/iRavenIO/gleipnir/internal/ledger"
 	"github.com/iRavenIO/gleipnir/internal/tell"
+	"github.com/iRavenIO/odin/pkg/cache"
 	"github.com/iRavenIO/odin/pkg/queue"
+	"github.com/iRavenIO/odin/pkg/version"
+	"github.com/iRavenIO/vor/send/sendtest"
 )
 
 func TestRuns_AreToldOnTheQueue(t *testing.T) {
@@ -45,4 +52,21 @@ func TestRuns_AreToldOnTheQueue(t *testing.T) {
 		return len(said[id]) == 2
 	}, 15*time.Second, 50*time.Millisecond)
 	require.Equal(t, []string{"gleipnir.run.started", "gleipnir.run.ended failed"}, said[id])
+}
+
+func TestRuns_AreRecordedInTheLedger(t *testing.T) {
+	s := prepare(t)
+	vor := sendtest.New(t)
+	vor.Audience = s.issuer.Base
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte(sendtest.Token), 0o600))
+	s.env = append(s.env, "ODIN_VOR_URL="+vor.URL, "ODIN_VOR_DIR="+filepath.Join(t.TempDir(), "vor"), "ODIN_VOR_TOKEN_FILE="+token)
+	entry(t, s.stack.Cache(), cache.Key("odin", "install"), `{"v":1,"state":"installed","version":"`+version.Release+`","products":["gleipnir","vor"]}`)
+	s.migrate()
+	api := s.start("api")
+	s.start("follow")
+	s.url = "http://" + api.public
+	me := s.issuer.Token(t, map[string]any{"role": "admin"})
+	require.Equal(t, "completed", s.ended(me, s.create(me, 60, "true"))["state"])
+	require.Eventually(t, func() bool { return slices.Equal(vor.Actions(), []string{ledger.RunStarted, ledger.RunEnded}) }, 20*time.Second, 50*time.Millisecond)
 }

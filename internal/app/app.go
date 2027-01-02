@@ -2,6 +2,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	root "github.com/iRavenIO/gleipnir"
 	"github.com/iRavenIO/gleipnir/internal/api"
 	"github.com/iRavenIO/gleipnir/internal/follow"
+	"github.com/iRavenIO/gleipnir/internal/ledger"
 	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/store"
@@ -38,6 +40,8 @@ import (
 	"github.com/iRavenIO/odin/pkg/sealer"
 	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/odin/pkg/version"
+	"github.com/iRavenIO/vor/send"
+	tellvor "github.com/iRavenIO/vor/tell"
 )
 
 const (
@@ -81,13 +85,16 @@ type boot struct {
 	keyURL, keyRole, keyTokenFile    string
 	placeKind                        string
 	trust                            *members.Trust
+	vorURL, vorDir, vorTokenFile     string
 	httpAddr, internalAddr           string
 	proxies                          int
 	debug                            bool
 }
 
 func readBoot(get func(string) string, command string) (boot, error) {
-	b := boot{keyTokenFile: get("ODIN_KEYSERVICE_TOKEN_FILE"), httpAddr: ":8080", internalAddr: ":8081", proxies: 1, debug: get("ODIN_LOG_LEVEL") == "debug"}
+	b := boot{keyTokenFile: get("ODIN_KEYSERVICE_TOKEN_FILE"), httpAddr: ":8080", internalAddr: ":8081", proxies: 1, debug: get("ODIN_LOG_LEVEL") == "debug",
+		vorURL: get("ODIN_VOR_URL"), vorDir: cmp.Or(get("ODIN_VOR_DIR"), "/var/lib/odin/vor"),
+		vorTokenFile: cmp.Or(get("ODIN_VOR_TOKEN_FILE"), "/var/run/odin/vor.token")}
 	var name string
 	needed := map[string]*string{
 		"ODIN_NAME": &name, "ODIN_BASE_URL": &b.baseURL, "ODIN_TENANT_ID": &b.tenant,
@@ -153,6 +160,7 @@ type program struct {
 	files    *objects
 	install  *install.Reader
 	place    place.Place
+	teller   *tellvor.Teller
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -182,10 +190,27 @@ func (p *program) open() (err error) {
 	}
 	p.settings = root.Settings().OpenWith(keys)
 	p.files = &objects{settings: p.settings, tenant: p.tenant}
-	return nil
+	if p.service == serviceAPI {
+		p.teller, err = tellvor.New(tellvor.Options{Service: product, Dir: p.vorDir, Address: cmp.Or(p.vorURL, p.baseURL), Audience: p.baseURL,
+			Credential: send.TokenFile(p.vorTokenFile), Install: p.install, Most: p.mostWaiting})
+	}
+	return err
+}
+
+func (p *program) mostWaiting() int64 { return p.settings.Int("gleipnir.ledger.waiting") }
+
+// ledger is without a Teller in every service but the API.
+func (p *program) ledger() ledger.Ledger {
+	if p.teller == nil {
+		return ledger.Ledger{}
+	}
+	return ledger.Ledger{Teller: ledger.Vor{Teller: p.teller, Install: p.install, Most: p.mostWaiting}, Installation: p.tenant}
 }
 
 func (p *program) close() {
+	if p.teller != nil {
+		_ = p.teller.Close()
+	}
 	if p.queue != nil {
 		p.queue.Close()
 	}
@@ -260,7 +285,7 @@ func (p *program) router() *authz.Router {
 		Verifier:     credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{}),
 	})
 	if p.service == serviceAPI {
-		(&api.Handlers{Store: p.store(), Files: p.files, Members: p.directory(), Settings: p.settings}).Routes(rt)
+		(&api.Handlers{Store: p.store(), Files: p.files, Members: p.directory(), Settings: p.settings, Ledger: p.ledger()}).Routes(rt)
 	}
 	return rt
 }
@@ -363,6 +388,12 @@ func (p *program) serve(ctx context.Context) error {
 		// The runs of all clusters are written down by this service, so it tells of them.
 		work.Go(func() {
 			(&tell.Publisher{Store: p.store(), Queue: p.queue, Every: tellEvery, After: checkEvery}).Run(background)
+		})
+		work.Go(func() { p.teller.Run(background) })
+		work.Go(func() {
+			if until(background, lookEvery, p.settings.Ready) {
+				(&ledger.Recorder{Store: p.store(), Ledger: p.ledger(), Cache: p.cache, Copy: id, Every: tellEvery, After: checkEvery}).Run(background)
+			}
 		})
 	}
 	if p.service == serviceFollow {
