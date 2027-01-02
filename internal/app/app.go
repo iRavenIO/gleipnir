@@ -22,6 +22,7 @@ import (
 	"github.com/iRavenIO/gleipnir/internal/members"
 	"github.com/iRavenIO/gleipnir/internal/place"
 	"github.com/iRavenIO/gleipnir/internal/store"
+	"github.com/iRavenIO/gleipnir/internal/tell"
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/cache"
 	"github.com/iRavenIO/odin/pkg/clock"
@@ -54,6 +55,7 @@ const (
 	membersEvery = 30 * time.Second
 
 	lookEvery  = 500 * time.Millisecond
+	tellEvery  = time.Second
 	lostAfter  = 30 * time.Second
 	runsAtOnce = 8
 	patience   = 5 * time.Minute
@@ -356,6 +358,12 @@ func (p *program) serve(ctx context.Context) error {
 	}
 	if err := listen(p.internalAddr, health(internal, up)); err != nil {
 		return err
+	}
+	if p.service == serviceAPI {
+		// The runs of all clusters are written down by this service, so it tells of them.
+		work.Go(func() {
+			(&tell.Publisher{Store: p.store(), Queue: p.queue, Every: tellEvery, After: checkEvery}).Run(background)
+		})
 	}
 	if p.service == serviceFollow {
 		// It answers nobody, so it stops at once when it is told to.

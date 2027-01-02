@@ -11,7 +11,7 @@ require (
 	github.com/iRavenIO/aviary/go/link v0.0.0-20261227231157-080b8872fcd2
 	github.com/iRavenIO/aviary/go/record v0.0.0
 	github.com/iRavenIO/aviary/go/run v0.0.0
-	github.com/iRavenIO/odin v0.0.0-20270101153145-5ca2887f6a59
+	github.com/iRavenIO/odin v0.0.0-20270102122201-2bcf488a0ff4
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/stretchr/testify v1.12.1
 )
