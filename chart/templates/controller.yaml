@@ -1,4 +1,5 @@
-# The one account of the controller, and its rights. It reads no Secret and no run of an owner.
+# The one account of the controller, and its rights. It reads no Secret and no run of an owner. The rule in admission.yaml refuses what these
+# rights cannot name.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: "{{ .Values.account }}", namespace: "{{ .Release.Namespace }}"}

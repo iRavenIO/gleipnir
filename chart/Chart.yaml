@@ -1,6 +1,6 @@
 apiVersion: v2
 name: gleipnir
-description: The rights of the controller of Gleipnir in a cluster
+description: The rights of the controller of Gleipnir in a cluster, and the rule that holds it
 type: application
 version: 0.0.0
 annotations:
