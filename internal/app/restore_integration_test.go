@@ -45,7 +45,7 @@ func TestMigrate_TablesThatHoldData(t *testing.T) {
 	fake, cluster := ids.New("mem"), ids.New("mem")
 	for id, kind := range map[string]string{fake: "fake", cluster: "cluster"} {
 		write("INSERT INTO gleipnir_members (id, kind, name, state, address, vote, public_key, core_pin, tags_measured, tags_stated, tags_granted, protocol,"+
-			" version, default_level, tenant_id, created_at, updated_at) VALUES (?, ?, ?, 'active', '', 0, '', '[]', '[]', '[]', '[]', 0, '', 'normal', ?, 1, 1)",
+			" version, default_level, adapters, tenant_id, created_at, updated_at) VALUES (?, ?, ?, 'active', '', 0, '', '[]', '[]', '[]', '[]', 0, '', 'normal', '[]', ?, 1, 1)",
 			id, kind, kind, s.issuer.Tenant)
 	}
 	now := time.Now().UnixMilli()
