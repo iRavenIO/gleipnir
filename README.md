@@ -73,6 +73,12 @@ A program in a run can create runs at the same address, with the credential of i
 - The setting `gleipnir.run.levels` says who may ask for which level: the id of a group, or `*` for everybody, and its levels with commas between them. While it is empty everybody may ask for both. Once it names anything, who is in none of its groups may ask for what `*` says, and without `*` for nothing: `403 level_not_allowed`. A key that acts for nobody is in no group.
 - The level `isolated` was not tried on a cluster yet, so no member should offer it.
 
+## A program that starts a run once
+
+A program that starts runs by itself, such as a scheduler, can give a create an `origin` in place of an `Idempotency-Key`. One origin gives one run: the same origin again answers `200` with the run that is there. The setting `gleipnir.origin.clients` names the programs, by the clients of their keys.
+
+`PUT /gleipnir/v1/origins/<id>/close` makes sure that no create that is still on its way begins a run. It answers the run if there is one. `GET /gleipnir/v1/runs?origin=<id>` finds the run. The id of an origin is a prefix and a ULID, and its time may not be older than eight days.
+
 ## A folder in, the changes out
 
 ```sh

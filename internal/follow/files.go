@@ -308,6 +308,9 @@ func (m *Member) clean(ctx context.Context) {
 }
 
 func (m *Member) cleanOnce(ctx context.Context) error {
+	if err := m.Store.ForgetClosed(ctx); err != nil {
+		return err
+	}
 	for {
 		old, err := m.Store.WithOldFiles(ctx, cleanAt)
 		if err != nil || len(old) == 0 {

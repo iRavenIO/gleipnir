@@ -31,6 +31,9 @@ const (
 	RunLevels    = "gleipnir.run.levels"
 )
 
+// Origins is the setting with the programs that may start a run with an origin, by the clients of their keys.
+const Origins = "gleipnir.origin.clients"
+
 // memberRate is how many calls a minute a controller may make.
 const memberRate = 3000
 
@@ -40,7 +43,7 @@ type Handlers struct {
 	Files files.Store
 	// Members checks who is a member. It is nil in an installation without keys of administrators.
 	Members *members.Directory
-	// Settings has DefaultLevel and RunLevels.
+	// Settings has DefaultLevel, RunLevels and Origins.
 	Settings interface {
 		Text(name string) string
 		Map(name string) map[string]string
@@ -51,6 +54,7 @@ type Handlers struct {
 func (h *Handlers) Routes(rt *authz.Router) {
 	rt.Handle("POST /gleipnir/v1/runs", h.create, authz.Rule{Permission: MayCreate, Run: true})
 	rt.Handle("GET /gleipnir/v1/runs", h.list, authz.Rule{Permission: MayRead, Run: true})
+	rt.Handle("PUT /gleipnir/v1/origins/{id}/close", h.closeOrigin, authz.Rule{Permission: MayCreate})
 	rt.Handle("GET /gleipnir/v1/runs/{id}", h.read, authz.Rule{Permission: MayRead, Run: true})
 	rt.Handle("POST /gleipnir/v1/runs/{id}/stop", h.stop, authz.Rule{Permission: MayControl, Run: true})
 	rt.Handle("GET /gleipnir/v1/runs/{id}/events", h.events, authz.Rule{Permission: MayRead, Run: true})
@@ -121,6 +125,8 @@ type run struct {
 	Owner  string `json:"owner"`
 	Kind   string `json:"kind"`
 	Parent string `json:"parent,omitempty"`
+	// Origin is that of a run that a program started for a reason of its own.
+	Origin *domain.Origin `json:"origin,omitempty"`
 	givenLevel
 	Image     string        `json:"image"`
 	Command   []string      `json:"command"`
@@ -135,7 +141,7 @@ type run struct {
 }
 
 func show(r domain.Run) run {
-	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, Parent: r.Parent, givenLevel: showLevel(&r.GivenLevel), Image: r.Image, Command: r.Command, Limits: r.Limits,
+	out := run{ID: r.ID, Owner: r.Owner, Kind: r.Kind, Parent: r.Parent, Origin: r.Origin, givenLevel: showLevel(&r.GivenLevel), Image: r.Image, Command: r.Command, Limits: r.Limits,
 		Place: r.Place, Inputs: r.Inputs, Outputs: r.Outputs, State: r.State, Cause: r.Cause, CreatedAt: moment(r.CreatedAt)}
 	if r.EndedAt != nil {
 		at := moment(*r.EndedAt)

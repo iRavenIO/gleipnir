@@ -37,6 +37,8 @@ const (
 type says struct {
 	level  string
 	levels map[string]string
+	// origins are the programs, by the clients of their keys.
+	origins map[string]string
 }
 
 func (s *says) Text(string) string {
@@ -46,7 +48,12 @@ func (s *says) Text(string) string {
 	return s.level
 }
 
-func (s *says) Map(string) map[string]string { return s.levels }
+func (s *says) Map(name string) map[string]string {
+	if name == Origins {
+		return s.origins
+	}
+	return s.levels
+}
 
 type bench struct {
 	t      *testing.T

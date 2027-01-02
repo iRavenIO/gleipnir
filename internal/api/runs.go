@@ -26,18 +26,24 @@ func fault(err error) error {
 		return errs.New("no_place")
 	case errors.Is(err, store.ErrParentOver):
 		return errs.New("parent_ended")
+	case errors.Is(err, store.ErrOriginClosed):
+		return errs.New("origin_closed")
 	}
 	return err
 }
 
-// request reads the body of a create into in, and gives its idempotency key and the hash of what it asks for.
-func request(r *http.Request, in any) (key, hash string, err error) {
+// request reads the body of a create into in, and gives its idempotency key and the hash of what it asks for. A create with an
+// origin has no key.
+func request(r *http.Request, in *domain.Request) (key, hash string, err error) {
 	key = r.Header.Get("Idempotency-Key")
-	if !domain.ValidKey(key) {
+	if key != "" && !domain.ValidKey(key) {
 		return "", "", httpx.Invalid("Idempotency-Key")
 	}
 	if err := httpx.Decode(r, in, httpx.MaxBody); err != nil {
 		return "", "", err
+	}
+	if (key == "") != (in.Origin != nil) {
+		return "", "", httpx.Invalid("Idempotency-Key")
 	}
 	same, err := json.Marshal(in)
 	sum := sha256.Sum256(same)
@@ -77,7 +83,22 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Invalid(field)
 	}
 	// A repeat gets its run also when the places have changed since.
-	first, err := h.Store.ByKey(r.Context(), owner, key, hash)
+	var first *domain.Run
+	status := http.StatusCreated
+	if in.Origin != nil {
+		if err := h.begins(r, in.Origin); err != nil {
+			return err
+		}
+		var closed bool
+		if first, closed, err = h.Store.ByOrigin(r.Context(), *in.Origin); closed {
+			err = store.ErrOriginClosed
+		}
+		if first != nil {
+			status = http.StatusOK
+		}
+	} else {
+		first, err = h.Store.ByKey(r.Context(), owner, key, hash)
+	}
 	if err != nil {
 		return fault(err)
 	}
@@ -105,15 +126,18 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) error {
 		if in.Place != "" {
 			bound = []string{at.ID}
 		}
-		made, err := h.Store.Create(r.Context(), domain.Run{ID: ids.New("run"), Owner: owner, Kind: in.Kind, Parent: parent, GivenLevel: level, Image: in.Image,
+		id := ids.New("run")
+		made, err := h.Store.Create(r.Context(), domain.Run{ID: id, Origin: in.Origin, Owner: owner, Kind: in.Kind, Parent: parent, GivenLevel: level, Image: in.Image,
 			Command: in.Command, Limits: in.Limits, Inputs: in.Inputs, Outputs: in.Outputs, Place: at.ID, Bound: bound}, key, hash)
 		if err != nil {
 			return fault(err)
 		}
-		first = &made
+		if first = &made; in.Origin != nil && made.ID != id {
+			status = http.StatusOK
+		}
 	}
 	w.Header().Set("Location", "/gleipnir/v1/runs/"+first.ID)
-	return httpx.JSON(w, http.StatusCreated, show(*first))
+	return httpx.JSON(w, status, show(*first))
 }
 
 // noTime stands for the time limit of a run that names none, while the hash of its request is made. No limit is as small.
@@ -204,6 +228,9 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if r.URL.Query().Has("origin") {
+		return h.listOrigin(w, r, r.URL.Query().Get("origin"))
+	}
 	page, err := httpx.ReadPage(r)
 	if err != nil {
 		return err
@@ -243,10 +270,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) error {
 	for i, v := range found {
 		out[i] = show(v)
 	}
-	return httpx.JSON(w, http.StatusOK, struct {
-		Runs []run   `json:"runs"`
-		Next *string `json:"next_cursor"`
-	}{out, more})
+	return listed(w, out, more)
 }
 
 func (h *Handlers) stop(w http.ResponseWriter, r *http.Request) error {

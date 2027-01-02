@@ -15,6 +15,8 @@ var (
 	ErrOtherRequest = errors.New("store: the key was used for another request")
 	// ErrParentOver says that the run that starts another has ended or is to stop.
 	ErrParentOver = errors.New("store: the run that started this one is over")
+	// ErrOriginClosed says that no run can begin for the origin any more.
+	ErrOriginClosed = errors.New("store: the origin is closed")
 	// ErrNoPlace says that there is no such place.
 	ErrNoPlace = errors.New("store: no such place")
 )

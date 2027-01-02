@@ -19,5 +19,7 @@ func Settings() *settings.Set {
 		{Name: "gleipnir.level.default", Type: "text", Default: "normal", Allowed: []string{"normal", "isolated"}},
 		// Who may ask for which level: a group, or * for everybody, and its levels with commas between them. Empty: everybody may ask for every level.
 		{Name: "gleipnir.run.levels", Type: "map", Default: map[string]string{}},
+		// The programs that may start a run with an origin: the client of a key (kcl_...) and the short name of its product.
+		{Name: "gleipnir.origin.clients", Type: "map", Default: map[string]string{}},
 	}).Needs("object_store")
 }

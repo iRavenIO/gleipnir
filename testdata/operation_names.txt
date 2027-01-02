@@ -23,4 +23,5 @@ POST /gleipnir/v1/members/words createMemberWord
 POST /gleipnir/v1/runs createRun
 POST /gleipnir/v1/runs/{id}/stop stopRun
 PUT /gleipnir/member/v1/runs/{id}/{number}/result/{part}/{position} putPlacedRunResultPiece
+PUT /gleipnir/v1/origins/{id}/close closeOrigin
 PUT /gleipnir/v1/runs/{id}/inputs/{input} putRunInput

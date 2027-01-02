@@ -82,6 +82,8 @@ type Request struct {
 	Place      string   `json:"place"`
 	Inputs     Inputs   `json:"inputs"`
 	Outputs    []string `json:"outputs"`
+	// Origin is for a program that starts a run for a reason of its own. Such a create has no Idempotency-Key.
+	Origin *Origin `json:"origin,omitempty"`
 }
 
 // Check returns the first field that is not allowed, or an empty string.
@@ -99,6 +101,11 @@ func (r Request) Check() string {
 		return r.Limits.check()
 	case !outputsAllowed(r.Outputs):
 		return "outputs"
+	}
+	if r.Origin != nil {
+		if field := r.Origin.Check(); field != "" {
+			return field
+		}
 	}
 	return r.Inputs.check()
 }
@@ -159,7 +166,9 @@ type Run struct {
 	ID, Owner, Kind, Image string
 	GivenLevel
 	// Parent is the run that started this one with its own credential, or empty.
-	Parent  string
+	Parent string
+	// Origin says for what a program started the run, or is nil.
+	Origin  *Origin
 	Command []string
 	Limits  Limits
 	Place   string
