@@ -86,7 +86,7 @@ func (usual) Map(string) map[string]string { return nil }
 // open starts the API on an address that the pods reach, and gives its certificate.
 func open(t *testing.T, address string) (*installation, string) {
 	t.Helper()
-	authz.RegisterRole("admin", api.MayCreate, api.MayRead, api.MayControl, api.MayManage)
+	authz.RegisterRole("admin", api.MayCreate, api.MayGiveKeys, api.MayRead, api.MayControl, api.MayManage)
 	clk := testkit.Clock(time.Now())
 	ctx, stop := context.WithCancel(t.Context())
 	t.Cleanup(stop)
